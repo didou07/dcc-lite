@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "linuxwin.h"
+#include "linuxicon.h"
 
 // Implemented in Go (native_window_linux.go).
 extern char *dccGoHandle(char *op, char *raw, char **err);
@@ -106,12 +107,12 @@ static gboolean on_decide(WebKitWebView *v, WebKitPolicyDecision *d, WebKitPolic
 	return FALSE;
 }
 
-static gboolean on_create(WebKitWebView *v, WebKitNavigationAction *na, gpointer data) {
+static GtkWidget *on_create(WebKitWebView *v, WebKitNavigationAction *na, gpointer data) {
 	(void)v; (void)data;
 	WebKitURIRequest *req = webkit_navigation_action_get_request(na);
 	const char *uri = req ? webkit_uri_request_get_uri(req) : NULL;
 	if (uri && (g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://")) && !inside(uri)) open_outside(uri);
-	return FALSE; // no new window is ever made
+	return NULL; // no new window is ever made
 }
 
 static gboolean on_dest(WebKitDownload *dl, const gchar *suggested, gpointer data) {
@@ -147,11 +148,54 @@ static void on_load_failed(WebKitWebView *v, WebKitLoadEvent e, const char *uri,
 	logf_("warn", "the page failed to load: %s (%s)", uri ? uri : "", err ? err->message : "");
 }
 
+#define CRASH_LIMIT 5
+#define CRASH_WINDOW_US (60 * G_USEC_PER_SEC)
+
+static gboolean crash_limit_hit(void) {
+	static gint64 start;
+	static int count;
+	gint64 now = g_get_monotonic_time();
+	if (!start || now - start > CRASH_WINDOW_US) {
+		start = now;
+		count = 0;
+	}
+	return ++count > CRASH_LIMIT;
+}
+
+static void show_crash_page(WebKitWebView *v) {
+	char *href = g_markup_escape_text(g_origin ? g_origin : "", -1);
+	char *html = g_strdup_printf(
+		"<!doctype html><meta charset=utf-8><title>DCC Lite</title>"
+		"<body style=\"margin:0;height:100vh;display:grid;place-items:center;"
+		"font:16px sans-serif;background:#1b1b1b;color:#eee\">"
+		"<div style=\"text-align:center\"><p>The page stopped working.</p>"
+		"<a href=\"%s\" style=\"color:#fff;background:#3a6ea5;padding:8px 20px;"
+		"border-radius:4px;text-decoration:none\">Try again</a></div>", href);
+	webkit_web_view_load_html(v, html, NULL);
+	g_free(html);
+	g_free(href);
+}
+
 static gboolean on_process_crashed(WebKitWebView *v, gpointer data) {
 	(void)data;
+	if (crash_limit_hit()) {
+		logf_("warn", "the web process keeps ending; not reloading again");
+		show_crash_page(v);
+		return TRUE;
+	}
 	logf_("warn", "the web process ended; reloading the page");
 	webkit_web_view_reload(v);
 	return TRUE;
+}
+
+static void set_window_icon(GtkWindow *w) {
+	GdkPixbufLoader *l = gdk_pixbuf_loader_new_with_type("png", NULL);
+	if (!l) return;
+	if (gdk_pixbuf_loader_write(l, dcc_icon_png, sizeof dcc_icon_png, NULL) && gdk_pixbuf_loader_close(l, NULL)) {
+		GdkPixbuf *pb = gdk_pixbuf_loader_get_pixbuf(l);
+		if (pb) gtk_window_set_icon(w, pb);
+	}
+	g_object_unref(l);
 }
 
 static gboolean on_video_draw(GtkWidget *w, cairo_t *cr, gpointer data) {
@@ -216,8 +260,50 @@ static void on_view_size(GtkWidget *w, GtkAllocation *a, gpointer data) {
 	g_view_h = a->height;
 }
 
+static dcc_geom g_geom;
+static guint g_geom_timer;
+
+static gboolean snap_geom(gpointer data) {
+	(void)data;
+	g_geom_timer = 0;
+	GdkWindow *gw = g_win ? gtk_widget_get_window(g_win) : NULL;
+	if (gw && !(gdk_window_get_state(gw) & (GDK_WINDOW_STATE_FULLSCREEN | GDK_WINDOW_STATE_MAXIMIZED))) {
+		gtk_window_get_position(GTK_WINDOW(g_win), &g_geom.x, &g_geom.y);
+		gtk_window_get_size(GTK_WINDOW(g_win), &g_geom.w, &g_geom.h);
+	}
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean on_configure(GtkWidget *w, GdkEvent *e, gpointer data) {
+	(void)w; (void)e; (void)data;
+	if (!g_geom_timer) g_geom_timer = g_timeout_add(200, snap_geom, NULL);
+	return FALSE;
+}
+
+static gboolean on_window_state(GtkWidget *w, GdkEventWindowState *e, gpointer data) {
+	(void)w; (void)data;
+	g_geom.max = (e->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
+	return FALSE;
+}
+
+static gboolean geom_on_screen(const dcc_geom *g) {
+	GdkDisplay *d = gdk_display_get_default();
+	if (g->x == G_MININT) return FALSE;
+	for (int i = 0; i < gdk_display_get_n_monitors(d); i++) {
+		GdkRectangle r;
+		gdk_monitor_get_geometry(gdk_display_get_monitor(d, i), &r);
+		int px = g->x + g->w / 2, py = g->y + 16;
+		if (px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height) return TRUE;
+	}
+	return FALSE;
+}
+
+void dcc_gtk_geom(dcc_geom *out) { *out = g_geom; }
+
 static void on_destroy(GtkWidget *w, gpointer data) {
 	(void)w; (void)data;
+	if (g_geom_timer) g_source_remove(g_geom_timer);
+	g_geom_timer = 0;
 	gtk_main_quit();
 }
 
@@ -296,7 +382,7 @@ static char *js_quote(const char *s) {
 	return g_string_free(g, FALSE);
 }
 
-int dcc_gtk_run(const char *url, const char *origin, const char *datadir, const char *title, int w, int h) {
+int dcc_gtk_run(const char *url, const char *origin, const char *datadir, const char *title, const dcc_geom *init) {
 	gdk_set_allowed_backends("x11");
 	int argc = 1;
 	char arg0[] = "DCCLite";
@@ -352,10 +438,16 @@ int dcc_gtk_run(const char *url, const char *origin, const char *datadir, const 
 	G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 	gtk_window_set_wmclass(GTK_WINDOW(g_win), "DCCLite", "DCCLite");
 	G_GNUC_END_IGNORE_DEPRECATIONS
-	gtk_window_set_default_size(GTK_WINDOW(g_win), w, h);
+	set_window_icon(GTK_WINDOW(g_win));
+	g_geom = *init;
+	gtk_window_set_default_size(GTK_WINDOW(g_win), init->w, init->h);
 	GdkGeometry geo = { .min_width = 960, .min_height = 620 };
 	gtk_window_set_geometry_hints(GTK_WINDOW(g_win), NULL, &geo, GDK_HINT_MIN_SIZE);
-	gtk_window_set_position(GTK_WINDOW(g_win), GTK_WIN_POS_CENTER);
+	if (geom_on_screen(init)) gtk_window_move(GTK_WINDOW(g_win), init->x, init->y);
+	else gtk_window_set_position(GTK_WINDOW(g_win), GTK_WIN_POS_CENTER);
+	if (init->max) gtk_window_maximize(GTK_WINDOW(g_win));
+	g_signal_connect(g_win, "configure-event", G_CALLBACK(on_configure), NULL);
+	g_signal_connect(g_win, "window-state-event", G_CALLBACK(on_window_state), NULL);
 	g_signal_connect(g_win, "destroy", G_CALLBACK(on_destroy), NULL);
 
 	g_overlay = gtk_overlay_new();

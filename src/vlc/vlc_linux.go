@@ -136,6 +136,7 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"unsafe"
@@ -192,10 +193,28 @@ func LoadFrom(path string) (*Lib, error) {
 		}
 		return nil, fmt.Errorf("cannot load libvlc from %s: %s", path, msg)
 	}
-	args := []string{
+	base := []string{
 		"--no-xlib", "--no-video-title-show", "--no-osd", "--no-snapshot-preview", "--no-stats",
 		"--no-media-library", "--network-caching=1500", "--live-caching=1500",
 	}
+	// libvlc_new rejects unknown options, so the plain set is the fallback.
+	var sets [][]string
+	if extra := strings.Fields(os.Getenv("DCC_VLC_ARGS")); len(extra) > 0 {
+		sets = append(sets, append(append([]string{}, base...), extra...))
+	}
+	if onWSL() {
+		sets = append(sets, append(append([]string{}, base...), "--swscale-mode=0")) // the CPU scales the picture there
+	}
+	sets = append(sets, base)
+	for _, args := range sets {
+		if inst := newInstance(args); inst != nil {
+			return &Lib{dir: path, inst: inst}, nil
+		}
+	}
+	return nil, errors.New("VLC could not start (libvlc_new failed); try reinstalling VLC")
+}
+
+func newInstance(args []string) unsafe.Pointer {
 	argv := make([]*C.char, len(args))
 	for i, a := range args {
 		argv[i] = C.CString(a)
@@ -205,11 +224,7 @@ func LoadFrom(path string) (*Lib, error) {
 			C.free(unsafe.Pointer(a))
 		}
 	}()
-	inst := C.dcc_new(C.int(len(argv)), (**C.char)(unsafe.Pointer(&argv[0])))
-	if inst == nil {
-		return nil, errors.New("VLC could not start (libvlc_new failed); try reinstalling VLC")
-	}
-	return &Lib{dir: path, inst: inst}, nil
+	return C.dcc_new(C.int(len(argv)), (**C.char)(unsafe.Pointer(&argv[0])))
 }
 
 // Dir is the library VLC was loaded from.
@@ -590,4 +605,10 @@ func (p *Player) Close() {
 		C.dcc_mp_free(p.mp)
 		p.mp = nil
 	}
+}
+
+// onWSL reports whether this runs under WSL.
+func onWSL() bool {
+	b, err := os.ReadFile("/proc/version")
+	return err == nil && strings.Contains(strings.ToLower(string(b)), "microsoft")
 }

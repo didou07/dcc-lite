@@ -194,8 +194,10 @@
     if (before) { before.before(btn); return; }
     if (after) { after.after(btn); return; }
     let heading = null;
+    // stop at the enclosing view or dialog
     for (let node = el.parentElement; node && node !== document.body && !heading; node = node.parentElement) {
       heading = node.querySelector("h2, h3");
+      if (node.matches("section.view, dialog, [role='dialog'], main")) break;
     }
     if (!heading) { el.before(btn); return; }
     if (heading.parentElement.classList.contains("dlg-head")) { heading.after(btn); return; }

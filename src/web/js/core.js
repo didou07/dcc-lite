@@ -391,12 +391,7 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   store.set("theme", theme);
 }
-function effectiveTheme() {
-  const theme = document.documentElement.dataset.theme;
-  return theme === "auto" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
-}
 applyTheme(store.get("theme", "light"));
-$("#themeToggle").addEventListener("click", () => applyTheme(effectiveTheme() === "dark" ? "light" : "dark"));
 
 const protoName = (p) => ({ ftp: "FTP", telnet: "Telnet" })[p] || String(p || "");
 

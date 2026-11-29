@@ -65,7 +65,7 @@ func nativeNotice(text string) {
 
 func browserFallback(d nativeDeps) error {
 	openBrowser(d.URL)
-	nativeNotice("DCC Lite is running at " + d.URL + " (stop it with Ctrl+C in its terminal).")
+	nativeNotice(fmt.Sprintf(msg("browser"), d.URL))
 	<-nativeStop
 	return nil
 }

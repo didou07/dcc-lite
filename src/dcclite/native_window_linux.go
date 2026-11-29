@@ -64,7 +64,7 @@ func nativeNotice(text string) {
 
 func browserFallback(d nativeDeps) error {
 	openBrowser(d.URL)
-	nativeNotice("DCC Lite is running at " + d.URL + " (stop it with Ctrl+C in its terminal).")
+	nativeNotice(fmt.Sprintf(msg("browser"), d.URL))
 	<-nativeStop
 	return nil
 }
@@ -80,6 +80,7 @@ func runNative(d nativeDeps) error {
 	nativeLive_ = live
 	nativeMu.Unlock()
 	live.uiAlive.Store(time.Now().UnixNano())
+	live.pageAlive.Store(time.Now().UnixNano())
 	go func() { _, _ = live.vlc() }()
 	go live.poll()
 	go live.watchdog()
@@ -91,9 +92,19 @@ func runNative(d nativeDeps) error {
 		}
 	}()
 	nativeUp.Store(true)
-	rc := C.dcc_gtk_run(cURL, cOrigin, cData, cTitle, 1280, 820)
+	geom := loadWindowGeom(d.DataDir)
+	init := C.dcc_geom{x: C.int(geom.X), y: C.int(geom.Y), w: C.int(geom.W), h: C.int(geom.H)}
+	if geom.Max {
+		init.max = 1
+	}
+	rc := C.dcc_gtk_run(cURL, cOrigin, cData, cTitle, &init)
 	nativeUp.Store(false)
 	live.close()
+	if rc == 0 {
+		var out C.dcc_geom
+		C.dcc_gtk_geom(&out)
+		saveWindowGeom(d.DataDir, windowGeom{X: int(out.x), Y: int(out.y), W: int(out.w), H: int(out.h), Max: out.max != 0})
+	}
 	switch rc {
 	case 0:
 		return nil
@@ -762,6 +773,7 @@ func (n *nativeLive) poll() {
 func (n *nativeLive) watchdog() {
 	var uiBad, pageBad bool
 	var lastWarn time.Time
+	began := time.Now()
 	for !n.closed.Load() {
 		time.Sleep(time.Second)
 		if nativeUp.Load() {
@@ -770,6 +782,9 @@ func (n *nativeLive) watchdog() {
 		time.Sleep(1500 * time.Millisecond)
 		if !nativeUp.Load() {
 			continue
+		}
+		if time.Since(began) < 20*time.Second {
+			continue // still starting
 		}
 		now := time.Now()
 		uiAge := now.Sub(time.Unix(0, n.uiAlive.Load()))

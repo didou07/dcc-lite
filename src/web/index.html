@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/app.css">
   <script src="/vendor/xterm.js" defer></script>
   <script src="/js/appearance.js" defer></script>
+  <script src="/js/theme-toggle.js" defer></script>
   <script src="/js/i18n-data.js" defer></script>
   <script src="/js/i18n.js" defer></script>
   <script src="/js/i18n-extra.js" defer></script>
@@ -48,6 +49,7 @@
   <script src="/js/disks.js" defer></script>
   <script src="/js/settings-backup.js" defer></script>
   <script src="/js/logs.js" defer></script>
+  <script src="/js/devlogs.js" defer></script>
   <script src="/js/remote-access.js" defer></script>
   <script src="/js/update.js" defer></script>
   <script src="/js/palette.js" defer></script>
@@ -97,6 +99,7 @@
     <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01"/></symbol>
     <symbol id="i-plug-off" viewBox="0 0 24 24"><path d="M9 3v3M15 3v5M6 8h12v3a6 6 0 0 1-.6 2.6M8 14.5A6 6 0 0 1 6 11V8M12 17v4M3 3l18 18"/></symbol>
     <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/></symbol>
     <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></symbol>
     <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M4 16l9-9 6 6-6 6H8zM9 21h11"/></symbol>
@@ -207,7 +210,7 @@
   <div class="rail-foot">
     <div class="rail-size" title="Interface size"><output id="apScaleVal" for="apScale">85%</output><input id="apScale" type="range" min="50" max="170" step="1" value="85" aria-label="Interface size"></div>
     <button class="icon-btn" id="themeOpen" type="button" title="Appearance" aria-label="Appearance"><svg class="ic" aria-hidden="true"><use href="#i-palette"/></svg></button>
-    <button class="icon-btn" id="themeToggle" type="button" title="Switch light / dark theme" aria-label="Switch light or dark theme"><svg class="ic" aria-hidden="true"><use href="#i-sun"/></svg></button>
+    <button class="icon-btn theme-toggle" id="themeToggle" type="button" title="Switch light / dark theme" aria-label="Switch light or dark theme"><svg class="ic ic-sun" aria-hidden="true"><use href="#i-sun"/></svg><svg class="ic ic-moon" aria-hidden="true"><use href="#i-moon"/></svg></button>
   </div>
 </aside>
 
@@ -310,7 +313,7 @@
         </header>
         <div class="table-wrap" id="remoteTable" tabindex="0" aria-label="Remote file list">
           <table class="files">
-            <thead><tr><th data-sort="name">Name</th><th data-sort="size" class="num">Size</th><th data-sort="modified" class="hide-sm">Modified</th><th data-sort="mode" class="hide-sm">Perm</th></tr></thead>
+            <thead><tr><th data-sort="name" data-col="name">Name</th><th data-sort="size" data-col="size" class="num">Size</th><th data-sort="modified" data-col="modified" class="hide-sm">Modified</th><th data-sort="mode" data-col="mode" class="hide-sm">Perm</th></tr></thead>
             <tbody id="remoteRows"></tbody>
           </table>
           <div class="pane-empty" id="remoteEmpty" hidden></div>
@@ -342,7 +345,7 @@
         </header>
         <div class="table-wrap" id="localTable" tabindex="0" aria-label="Local file list">
           <table class="files">
-            <thead><tr><th data-sort="name">Name</th><th data-sort="size" class="num">Size</th><th data-sort="modified" class="hide-sm">Modified</th><th data-sort="mode" class="hide-sm">Perm</th></tr></thead>
+            <thead><tr><th data-sort="name" data-col="name">Name</th><th data-sort="size" data-col="size" class="num">Size</th><th data-sort="modified" data-col="modified" class="hide-sm">Modified</th><th data-sort="mode" data-col="mode" class="hide-sm">Perm</th></tr></thead>
             <tbody id="localRows"></tbody>
           </table>
           <div class="pane-empty" id="localEmpty" hidden></div>
@@ -542,6 +545,7 @@
           <button type="button" class="term-swatch light" role="radio" data-v="light" aria-checked="false" title="White" aria-label="White terminal"></button>
         </div>
         <button class="icon-btn" id="termCustomize" type="button" title="Terminal appearance: colors, font, size, cursor" aria-label="Terminal appearance"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg></button>
+        <button class="icon-btn" id="termArabicRows" type="button" title="Arabic text display: show Arabic words in the right order" aria-label="Arabic text display" aria-pressed="false"><span class="ar-glyph" aria-hidden="true">ع</span></button>
         <div class="term-cmdmode" id="termCmdMode" role="radiogroup" aria-label="Command list">
           <button class="icon-btn" type="button" role="radio" data-v="panel" aria-checked="true" title="Side panel (System, History, Scripts)" aria-label="Side panel (System, History, Scripts)"><svg class="ic" aria-hidden="true"><use href="#i-panel-right-close"/></svg></button>
           <button class="icon-btn" type="button" role="radio" data-v="classic" aria-checked="false" title="Classic: three icons" aria-label="Classic: three icons"><svg class="ic" aria-hidden="true"><use href="#i-term-classic"/></svg></button>
@@ -617,6 +621,7 @@
     <div class="logs-tabs" role="tablist" aria-label="Logs and faults">
       <button type="button" class="logs-tab" role="tab" data-logtab="log" aria-selected="true"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg>Log</button>
       <button type="button" class="logs-tab" role="tab" data-logtab="faults" aria-selected="false"><svg class="ic" aria-hidden="true"><use href="#i-bug"/></svg>Faults <span class="badge warn" id="faultCount"></span></button>
+      <button type="button" class="logs-tab" role="tab" data-logtab="device" aria-selected="false" title="Device logs: crash logs, enigma2 log, kernel messages and system log"><svg class="ic" aria-hidden="true"><use href="#i-screen"/></svg>Device logs</button>
       <span class="logs-live" id="logsLive" data-state="on">Live</span>
     </div>
     <div class="logs-pane" id="logsPaneLog">
@@ -642,6 +647,32 @@
         <span class="muted small" id="logsShown"></span>
         <span class="spacer"></span>
         <span class="muted small ellipsis" id="logsFile" title=""></span>
+      </div>
+    </div>
+    <div class="logs-pane" id="logsPaneDevice" hidden>
+      <div class="screen-tools logs-tools">
+        <select id="dlSource" aria-label="Log source" data-dl="1"></select>
+        <select id="dlLines" aria-label="Lines to show" data-dl="1">
+          <option value="500">500 lines</option><option value="1000" selected>1000 lines</option><option value="2000">2000 lines</option><option value="5000">5000 lines</option>
+        </select>
+        <input class="filter-input logs-search" id="dlSearch" type="search" placeholder="Search in the log" aria-label="Search in the log" autocomplete="off">
+        <span class="muted small dl-hits" id="dlHits" aria-live="polite"></span>
+        <button class="btn sm sq" id="dlPrev" type="button" title="Previous match" aria-label="Previous match"><svg class="ic" aria-hidden="true"><use href="#i-chev-up"/></svg></button>
+        <button class="btn sm sq" id="dlNext" type="button" title="Next match" aria-label="Next match"><svg class="ic" aria-hidden="true"><use href="#i-chev-down"/></svg></button>
+        <button class="btn sm sq" id="dlOnly" type="button" aria-pressed="false" title="Only matching lines" aria-label="Only matching lines"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></button>
+        <button class="btn sm sq" id="dlFollow" type="button" aria-pressed="false" title="Follow the log: refresh every 5 seconds" aria-label="Follow"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg></button>
+        <span class="spacer"></span>
+        <button class="btn sm sq" id="dlReload" type="button" data-dl="1" title="Reload" aria-label="Reload"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        <button class="btn sm sq" id="dlCopy" type="button" data-dl="1" title="Copy the text shown" aria-label="Copy"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg></button>
+        <button class="btn sm sq" id="dlDownload" type="button" data-dl="1" title="Download the whole log" aria-label="Download"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg></button>
+      </div>
+      <p class="form-error" id="dlError" role="alert" hidden></p>
+      <pre class="dl-text" id="dlText" tabindex="0" aria-label="Device log" data-no-i18n></pre>
+      <p class="muted logs-empty" id="dlEmpty" hidden>The log is empty.</p>
+      <div class="logs-foot">
+        <span class="muted small" id="dlInfo"></span>
+        <span class="spacer"></span>
+        <span class="muted small" id="dlNote"></span>
       </div>
     </div>
     <div class="logs-pane" id="logsPaneFaults" hidden>

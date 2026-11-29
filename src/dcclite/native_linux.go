@@ -78,9 +78,11 @@ func runNative(d nativeDeps) error {
 		"--app=" + d.URL,
 		"--user-data-dir=" + profile,
 		"--class=DCCLite",
-		"--window-size=1280,820",
 		"--no-first-run", "--no-default-browser-check", "--disable-features=Translate",
 		"--ozone-platform-hint=auto",
+	}
+	if _, err := os.Stat(filepath.Join(profile, "Default", "Preferences")); err != nil {
+		args = append(args, fmt.Sprintf("--window-size=%d,%d", defaultWinW, defaultWinH))
 	}
 	args = append(args, strings.Fields(os.Getenv("DCC_BROWSER_ARGS"))...)
 	cmd := exec.Command(bin, args...)
@@ -108,7 +110,7 @@ func runNative(d nativeDeps) error {
 
 func waitInDefaultBrowser(d nativeDeps) error {
 	openBrowser(d.URL)
-	nativeNotice("DCC Lite is running at " + d.URL + " (stop it with Ctrl+C in its terminal).")
+	nativeNotice(fmt.Sprintf(msg("browser"), d.URL))
 	<-nativeStop
 	return nil
 }

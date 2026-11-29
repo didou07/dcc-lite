@@ -396,33 +396,14 @@ const LIVE_FIT = [
   ["16:9", "Force 16:9", "A wide picture"],
   ["4:3", "Force 4:3", "A squarer picture"],
 ];
-const livePopTitle = (text) => h("div", { class: "pop-title", text });
 const livePopItem = (checked, label, note, onClick, tip = "") => h("button", {
   type: "button", role: "menuitemradio", "aria-checked": String(checked), title: tip, onClick,
 }, h("span", { class: "tick", text: checked ? "✓" : "" }), h("span", { class: "grow" }, h("b", { text: label }), note && h("small", { text: note })));
-const livePopAction = (label, onClick, hint = "") => h("button", { type: "button", role: "menuitem", onClick },
-  h("span", { class: "tick", "aria-hidden": "true" }), h("span", { class: "grow" }, h("b", { text: label })), hint && h("span", { class: "hint", text: hint }));
 
 function liveSetFit(mode) {
   live.fit = mode;
   store.set("live.fit", mode);
   if (live.on) liveCall("fit", { mode }).catch(() => { });
-}
-const liveFitParts = (again) => [
-  livePopTitle("Video size"),
-  ...LIVE_FIT.map(([value, label, note]) => livePopItem(live.fit === value, label, note, () => { liveSetFit(value); again(); })),
-];
-function liveEngineParts(again) {
-  const change = (apply) => { apply(); live.settingsDirty = true; again(); };
-  return [
-    livePopTitle("Deinterlace"),
-    ...LIVE_DEINT.map(([value, label, note]) => livePopItem(live.deint === value, label, note, () => change(() => { live.deint = value; store.set("live.deint", value); }))),
-    livePopTitle("Buffering"),
-    ...LIVE_CACHE.map(([value, label, note]) => livePopItem(live.caching === value, label, note, () => change(() => { live.caching = value; store.set("live.caching", value); }))),
-    livePopTitle("Hardware decoding"),
-    livePopItem(live.hw, "On", "Uses the graphics card when it can (default)", () => change(() => { live.hw = true; store.set("live.hw", true); })),
-    livePopItem(!live.hw, "Off", "Software decoding", () => change(() => { live.hw = false; store.set("live.hw", false); })),
-  ];
 }
 
 const livePopRow = (label, value, onClick, toggle = null) => h("button", { type: "button", role: toggle === null ? "menuitem" : "menuitemcheckbox", class: "pop-row", "aria-checked": toggle === null ? null : String(toggle), onClick },

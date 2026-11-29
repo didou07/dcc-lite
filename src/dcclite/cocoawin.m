@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "cocoawin.h"
+#include "cocoaicon.h"
 
 // Implemented in Go (native_darwin.go).
 extern char *dccGoHandle(char *op, char *raw, char **err);
@@ -34,6 +35,32 @@ static BOOL inside_uri(NSString *uri) {
 	if ([uri length] == [g_origin length]) return YES;
 	unichar c = [uri characterAtIndex:[g_origin length]];
 	return c == '/' || c == '?' || c == '#';
+}
+
+#define CRASH_LIMIT 5
+#define CRASH_WINDOW 60.0
+
+static BOOL crash_limit_hit(void) {
+	static NSTimeInterval start;
+	static int count;
+	NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+	if (start == 0 || now - start > CRASH_WINDOW) {
+		start = now;
+		count = 0;
+	}
+	return ++count > CRASH_LIMIT;
+}
+
+static void show_crash_page(WKWebView *wv) {
+	NSString *href = [g_origin ?: @"" stringByReplacingOccurrencesOfString:@"\"" withString:@"&quot;"];
+	NSString *html = [NSString stringWithFormat:
+		@"<!doctype html><meta charset=utf-8><title>DCC Lite</title>"
+		@"<body style=\"margin:0;height:100vh;display:grid;place-items:center;"
+		@"font:16px -apple-system,sans-serif;background:#1b1b1b;color:#eee\">"
+		@"<div style=\"text-align:center\"><p>The page stopped working.</p>"
+		@"<a href=\"%@\" style=\"color:#fff;background:#3a6ea5;padding:8px 20px;"
+		@"border-radius:4px;text-decoration:none\">Try again</a></div>", href];
+	[wv loadHTMLString:html baseURL:nil];
 }
 
 static BOOL is_web_link(NSString *uri) {
@@ -217,10 +244,14 @@ static NSString *unique_download_path(NSString *name) {
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
+	if (crash_limit_hit()) {
+		dcc_log("warn", @"the web process keeps ending; not reloading again");
+		show_crash_page(wv);
+		return;
+	}
 	dcc_log("warn", @"the web process ended; reloading the page");
 	[wv reload];
 }
-
 
 - (void)webView:(WKWebView *)wv runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(void))handler {
 	NSAlert *a = [[NSAlert alloc] init];
@@ -296,6 +327,12 @@ void dcc_cocoa_ping(void) {
 unsigned long dcc_cocoa_video_view(void) { return g_video_ptr; }
 void dcc_cocoa_view_size(int *w, int *h) { *w = g_view_w; *h = g_view_h; }
 
+static void set_app_icon(void) {
+	NSData *d = [NSData dataWithBytesNoCopy:(void *)dcc_icon_png length:sizeof dcc_icon_png freeWhenDone:NO];
+	NSImage *img = [[NSImage alloc] initWithData:d];
+	if (img) [NSApp setApplicationIconImage:img];
+}
+
 static NSString *js_quote(NSString *s) {
 	NSString *t = [s stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
 	t = [t stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
@@ -332,6 +369,7 @@ static void build_menus(void) {
 	NSMenuItem *winItem = [[NSMenuItem alloc] init];
 	[bar addItem:winItem];
 	NSMenu *win = [[NSMenu alloc] initWithTitle:@"Window"];
+	add_item(win, @"Close", @selector(performClose:), @"w", 0);
 	add_item(win, @"Minimize", @selector(performMiniaturize:), @"m", 0);
 	add_item(win, @"Enter Full Screen", @selector(toggleFullScreen:), @"f", NSEventModifierFlagCommand | NSEventModifierFlagControl);
 	[winItem setSubmenu:win];
@@ -343,6 +381,7 @@ int dcc_cocoa_run(const char *url, const char *origin, const char *datadir, cons
 	@autoreleasepool {
 		[NSApplication sharedApplication];
 		[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+		set_app_icon();
 		g_delegate = [[DCCDelegate alloc] init];
 		[NSApp setDelegate:g_delegate];
 		build_menus();
@@ -391,6 +430,7 @@ int dcc_cocoa_run(const char *url, const char *origin, const char *datadir, cons
 		[g_win setDelegate:g_delegate];
 		[g_win setContentView:g_container];
 		[g_win center];
+		[g_win setFrameAutosaveName:@"DCCLiteMainWindow"];
 		g_view_w = (int)[g_container bounds].size.width;
 		g_view_h = (int)[g_container bounds].size.height;
 

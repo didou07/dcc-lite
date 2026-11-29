@@ -6,6 +6,10 @@
 //      "Cannot reach DCC Lite", channel/bouquet dialogs and server validation errors.
 // Placeholders are numbered from {1}. tests/web/i18n-coverage.test.js keeps all languages in step.
 DCC_I18N.add("ar", {
+  "Arabic text display: show Arabic words in the right order": "عرض النص العربي: إظهار الكلمات العربية بترتيبها الصحيح",
+  "Arabic text display": "عرض النص العربي",
+  "Arabic text display is on": "عرض النص العربي مفعّل",
+  "Arabic text display is off": "عرض النص العربي متوقف",
   "+ click": "+ نقرة",
   "+ drag": "+ سحب",
   "Channel editor, backup & restore, .ipk install and signal meter": "محرر القنوات، والنسخ الاحتياطي والاستعادة، وتثبيت .ipk، ومقياس الإشارة",
@@ -86,6 +90,10 @@ DCC_I18N.add("ar", {
   "the volume must be between 0 and 100": "يجب أن يكون مستوى الصوت بين 0 و100"
 });
 DCC_I18N.add("fr", {
+  "Arabic text display: show Arabic words in the right order": "Affichage de l’arabe : afficher les mots arabes dans le bon ordre",
+  "Arabic text display": "Affichage de l’arabe",
+  "Arabic text display is on": "Affichage de l’arabe activé",
+  "Arabic text display is off": "Affichage de l’arabe désactivé",
   "Detected networks": "Réseaux détectés",
   "Split left": "Diviser à gauche",
   "Split up": "Diviser vers le haut",
@@ -151,6 +159,10 @@ DCC_I18N.add("fr", {
   "the volume must be between 0 and 100": "Le volume doit être compris entre 0 et 100"
 });
 DCC_I18N.add("es", {
+  "Arabic text display: show Arabic words in the right order": "Visualización del árabe: mostrar las palabras árabes en el orden correcto",
+  "Arabic text display": "Visualización del árabe",
+  "Arabic text display is on": "Visualización del árabe activada",
+  "Arabic text display is off": "Visualización del árabe desactivada",
   "Detected networks": "Redes detectadas",
   "Split left": "Dividir a la izquierda",
   "Split up": "Dividir arriba",
@@ -216,6 +228,10 @@ DCC_I18N.add("es", {
   "the volume must be between 0 and 100": "El volumen debe estar entre 0 y 100"
 });
 DCC_I18N.add("de", {
+  "Arabic text display: show Arabic words in the right order": "Arabische Darstellung: arabische Wörter in der richtigen Reihenfolge anzeigen",
+  "Arabic text display": "Arabische Darstellung",
+  "Arabic text display is on": "Arabische Darstellung ist an",
+  "Arabic text display is off": "Arabische Darstellung ist aus",
   "Detected networks": "Erkannte Netzwerke",
   "Split left": "Links teilen",
   "Split up": "Oben teilen",
@@ -281,6 +297,10 @@ DCC_I18N.add("de", {
   "the volume must be between 0 and 100": "Die Lautstärke muss zwischen 0 und 100 liegen"
 });
 DCC_I18N.add("tr", {
+  "Arabic text display: show Arabic words in the right order": "Arapça görünümü: Arapça kelimeleri doğru sırada göster",
+  "Arabic text display": "Arapça görünümü",
+  "Arabic text display is on": "Arapça görünümü açık",
+  "Arabic text display is off": "Arapça görünümü kapalı",
   "Detected networks": "Algılanan ağlar",
   "Split left": "Sola böl",
   "Split up": "Yukarı böl",
@@ -346,6 +366,10 @@ DCC_I18N.add("tr", {
   "the volume must be between 0 and 100": "Ses düzeyi 0 ile 100 arasında olmalı"
 });
 DCC_I18N.add("ru", {
+  "Arabic text display: show Arabic words in the right order": "Отображение арабского: показывать арабские слова в правильном порядке",
+  "Arabic text display": "Отображение арабского",
+  "Arabic text display is on": "Отображение арабского включено",
+  "Arabic text display is off": "Отображение арабского выключено",
   "Detected networks": "Обнаруженные сети",
   "Split left": "Разделить влево",
   "Split up": "Разделить вверх",
@@ -411,6 +435,10 @@ DCC_I18N.add("ru", {
   "the volume must be between 0 and 100": "Громкость должна быть от 0 до 100"
 });
 DCC_I18N.add("zh", {
+  "Arabic text display: show Arabic words in the right order": "阿拉伯文显示：按正确顺序显示阿拉伯文单词",
+  "Arabic text display": "阿拉伯文显示",
+  "Arabic text display is on": "阿拉伯文显示已开启",
+  "Arabic text display is off": "阿拉伯文显示已关闭",
   "Detected networks": "检测到的网络",
   "Split left": "向左拆分",
   "Split up": "向上拆分",
@@ -475,3 +503,10 @@ DCC_I18N.add("zh", {
   "updates can only be managed from the computer running DCC Lite": "只能在运行 DCC Lite 的计算机上管理更新",
   "the volume must be between 0 and 100": "音量必须在 0 到 100 之间"
 });
+DCC_I18N.add("ar", {"Reset columns to default": "استعادة الأعمدة الافتراضية"});
+DCC_I18N.add("fr", {"Reset columns to default": "Rétablir les colonnes par défaut"});
+DCC_I18N.add("es", {"Reset columns to default": "Restablecer columnas predeterminadas"});
+DCC_I18N.add("de", {"Reset columns to default": "Spalten auf Standard zurücksetzen"});
+DCC_I18N.add("ru", {"Reset columns to default": "Сбросить столбцы по умолчанию"});
+DCC_I18N.add("tr", {"Reset columns to default": "Sütunları varsayılana sıfırla"});
+DCC_I18N.add("zh", {"Reset columns to default": "恢复默认列宽"});

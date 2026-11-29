@@ -15,6 +15,8 @@ files.ready = systemInfo().then((info) => {
 }).catch(() => {});
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
+const COLS = ["size", "modified", "mode"];
+
 function makePane(kind) {
   const root = $(`#${kind}Pane`);
   const saved = store.get(`pane.${kind}`, {});
@@ -198,18 +200,19 @@ function renderPane(pane) {
   const atRoot = paneAtRoot(pane);
   const fragment = document.createDocumentFragment();
   if (pane.loaded && !atRoot) {
-    fragment.append(h("tr", { class: "row up", dataset: { up: "1" } }, h("td", { class: "name" }, icon("up", "dir-ic"), h("span", { text: ".." })), h("td"), h("td", { class: "hide-sm" }), h("td", { class: "hide-sm" })));
+    fragment.append(h("tr", { class: "row up", dataset: { up: "1" } }, h("td", { class: "name" }, icon("up", "dir-ic"), h("span", { text: ".." })), h("td", { dataset: { col: "size" } }), h("td", { class: "hide-sm", dataset: { col: "modified" } }), h("td", { class: "hide-sm", dataset: { col: "mode" } })));
   }
   visible.forEach((entry, index) => {
     fragment.append(h("tr", {
       class: `row${pane.selected.has(entry.path) ? " selected" : ""}${index === pane.cursor ? " focus" : ""}${isLinkEntry(entry) ? " is-link" : ""}`, dataset: { index }, draggable: "true",
     },
       h("td", { class: "name", title: isLinkEntry(entry) ? (entry.link_target && entry.link_target !== "?" ? `${entry.name} → ${entry.link_target}` : `${entry.name} (link)`) : entry.name }, entryIcon(entry), h("span", { text: entry.name })),
-      h("td", { class: "num muted", text: entry.is_dir ? "—" : formatBytes(entry.size) }),
-      h("td", { class: "muted hide-sm", text: formatDate(entry.modified_at) }),
-      h("td", { class: "mode hide-sm", text: permissionOctal(entry.mode) })));
+      h("td", { class: "num muted", dataset: { col: "size" }, text: entry.is_dir ? "—" : formatBytes(entry.size) }),
+      h("td", { class: "muted hide-sm", dataset: { col: "modified" }, text: formatDate(entry.modified_at) }),
+      h("td", { class: "mode hide-sm", dataset: { col: "mode" }, text: permissionOctal(entry.mode) })));
   });
   pane.rows.replaceChildren(fragment);
+  pane.fit?.();
   $$("th[data-sort]", pane.root).forEach((th) => { th.dataset.dir = th.dataset.sort === pane.sort.key ? pane.sort.dir : ""; });
   const message = !pane.loaded ? (pane.kind === "remote" ? (files.connecting ? "Connecting…" : files.lastError ? `Could not connect: ${files.lastError}` : "Connect to a device to browse its files") : "Loading…")
     : !pane.entries.length ? "This folder is empty" : !visible.length ? (!pane.showHidden && !pane.filter.value.trim() ? "Only hidden items here. Tick “Hidden” to show them." : "No items match the filter") : "";
@@ -546,6 +549,7 @@ for (const pane of Object.values(panes)) {
   pane.root.addEventListener("pointerdown", () => { if (files.active !== pane.kind) setActivePane(pane.kind); });
 }
 makePanesResizable();
+Object.values(panes).forEach(makeColumnsAdjustable);
 function makePanesResizable() {
   const commander = $("#commander"), bridge = commander && $(".bridge", commander);
   if (!commander || !bridge) return;
@@ -584,6 +588,115 @@ function makePanesResizable() {
     handle.addEventListener("pointerup", onUp);
     handle.addEventListener("pointercancel", onUp);
   });
+}
+function makeColumnsAdjustable(pane) {
+  const KEY = `cols.${pane.kind}`, IDS = ["name", ...COLS], MIN = 56, NAME_MIN = 90, LIFT = 4;
+  const table = $("table.files", pane.root), thead = $("thead", table);
+  const heads = () => $$("thead th", table).filter((th) => th.offsetParent);
+  const scale = () => parseFloat(getComputedStyle(table).getPropertyValue("--ui")) || 1;
+  let widths = store.get(KEY, null);
+  if (!widths || !IDS.every((id) => widths[id] >= MIN)) widths = null;
+  const compact = matchMedia("(max-width: 1100px)");
+  let auto = {};
+
+  const apply = () => {
+    const style = pane.table.style;
+    for (const id of IDS) {
+      const w = widths ? widths[id] : auto[id];
+      if (w > 0) style.setProperty(`--cw-${id}`, `calc(${w}px * var(--ui))`);
+      else style.removeProperty(`--cw-${id}`);
+    }
+    if (!widths) { style.removeProperty("--tw"); return; }
+    const shown = compact.matches ? ["name", "size"] : IDS;
+    style.setProperty("--tw", `calc(${shown.reduce((sum, id) => sum + widths[id], 0)}px * var(--ui))`);
+  };
+  const range = document.createRange();
+  const textWidth = (node) => { if (!node) return 0; range.selectNodeContents(node); return range.getBoundingClientRect().width; };
+  const measure = () => {
+    const ui = scale(), pad = 22 * ui;
+    for (const id of COLS) {
+      const th = $(`thead th[data-col="${id}"]`, table);
+      let best = textWidth(th.firstChild) + 12 * ui;
+      for (const td of $$(`td[data-col="${id}"]`, pane.rows)) best = Math.max(best, textWidth(td.firstChild));
+      auto[id] = Math.ceil((best + pad) / ui) + 2;
+    }
+  };
+  const fit = () => { measure(); if (!widths) apply(); };
+  const freeze = () => {
+    if (widths) return;
+    const ui = scale();
+    widths = {};
+    for (const id of IDS) {
+      const th = $(`thead th[data-col="${id}"]`, table);
+      widths[id] = Math.max(MIN, th.offsetParent ? Math.round(th.getBoundingClientRect().width / ui) : auto[id] || MIN);
+    }
+  };
+  const leftOf = (th) => { const list = heads(); return list[list.indexOf(th) - 1]; };
+
+  const startDrag = (event) => {
+    const th = event.currentTarget, onGrip = Boolean(event.target.closest(".col-grip")), left = leftOf(th);
+    if (event.button !== 0 || !left || (!onGrip && event.pointerType === "touch")) return;
+    const ui = scale(), dir = getComputedStyle(table).direction === "rtl" ? -1 : 1;
+    const startX = event.clientX, leftId = left.dataset.col, floor = leftId === "name" ? NAME_MIN : MIN;
+    let lifted = false, startW = 0;
+    const lift = () => {
+      lifted = true;
+      freeze();
+      apply();
+      startW = widths[leftId];
+      th.classList.add("col-lifted");
+      document.body.classList.add("col-moving");
+    };
+    if (onGrip) { event.preventDefault(); lift(); }
+    const onMove = (move) => {
+      if (!lifted && Math.abs(move.clientX - startX) < LIFT) return;
+      if (!lifted) lift();
+      widths[leftId] = Math.max(floor, Math.round(startW + dir * (move.clientX - startX) / ui));
+      apply();
+    };
+    const onUp = () => {
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onUp);
+      th.classList.remove("col-lifted");
+      document.body.classList.remove("col-moving");
+      if (!lifted) return;
+      store.set(KEY, widths);
+      const swallow = (click) => { click.stopPropagation(); click.preventDefault(); };
+      document.addEventListener("click", swallow, true);
+      setTimeout(() => document.removeEventListener("click", swallow, true), 0);
+    };
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", onUp);
+  };
+
+  $$("thead th", table).forEach((th, i) => {
+    if (!i) return;
+    th.addEventListener("pointerdown", startDrag);
+    const grip = h("span", { class: "col-grip", "aria-hidden": "true" });
+    grip.addEventListener("click", (event) => event.stopPropagation());
+    grip.addEventListener("dblclick", (event) => {
+      event.stopPropagation();
+      const id = leftOf(th)?.dataset.col;
+      if (!auto[id]) return;
+      freeze();
+      widths[id] = auto[id];
+      apply();
+      store.set(KEY, widths);
+    });
+    th.append(grip);
+  });
+  thead.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const reset = () => { widths = null; store.set(KEY, null); fit(); apply(); };
+    openMenu([{ label: "Reset columns to default", icon: "refresh", run: reset }], event.clientX, event.clientY);
+  });
+  compact.addEventListener("change", () => { if (widths) apply(); });
+  pane.fit = fit;
+  fit();
+  apply();
 }
 function saveSort(pane) { store.set(`pane.${pane.kind}`, { key: pane.sort.key, dir: pane.sort.dir, hidden: pane.showHidden }); }
 

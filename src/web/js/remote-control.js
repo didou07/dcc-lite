@@ -17,7 +17,6 @@ const K_NAV = (bottomLeft, bottomRight) => [
   [["left", "@left", "nav"], ["ok", "OK", "nav ok"], ["right", "@right", "nav"]],
   [bottomLeft, ["down", "@down", "nav"], bottomRight],
 ];
-const K_SPACER = ["", "", "spacer"];
 const K_VOLCH = (middleTop, middleBottom) => [
   [["volup", "Vol+", "vol"], middleTop, ["chup", "CH+", "ch"]],
   [["voldown", "Vol-", "vol"], middleBottom, ["chdown", "CH-", "ch"]],

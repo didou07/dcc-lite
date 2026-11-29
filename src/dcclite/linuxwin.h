@@ -3,7 +3,10 @@
 #ifndef DCC_LINUXWIN_H
 #define DCC_LINUXWIN_H
 
-int dcc_gtk_run(const char *url, const char *origin, const char *datadir, const char *title, int w, int h);
+typedef struct { int x, y, w, h, max; } dcc_geom;
+
+int dcc_gtk_run(const char *url, const char *origin, const char *datadir, const char *title, const dcc_geom *init);
+void dcc_gtk_geom(dcc_geom *out);
 
 void dcc_gtk_quit(void);
 void dcc_gtk_box(int x, int y, int w, int h, int show);

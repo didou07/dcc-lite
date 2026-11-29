@@ -70,6 +70,7 @@ var (
 	procGetWindowPlacement = user32.NewProc("GetWindowPlacement")
 	procSetWindowPlacement = user32.NewProc("SetWindowPlacement")
 	procMonitorFromWindow  = user32.NewProc("MonitorFromWindow")
+	procMonitorFromRect    = user32.NewProc("MonitorFromRect")
 	procGetMonitorInfo     = user32.NewProc("GetMonitorInfoW")
 )
 
@@ -122,6 +123,8 @@ const (
 	swpFrameChanged      = 0x0020
 	swpNoOwnerZOrder     = 0x0200
 	monitorDefaultNearer = 2
+	swShowNormal         = 1
+	swShowMaximized      = 3
 )
 
 type winRect struct{ Left, Top, Right, Bottom int32 }
@@ -247,11 +250,12 @@ func runNative(d nativeDeps) error {
 	}
 	_, _, _ = procSetDPIAware.Call()
 
+	geom := loadWindowGeom(d.DataDir)
 	view := webview2.NewWithOptions(webview2.WebViewOptions{
 		AutoFocus: true,
 		DataPath:  filepath.Join(d.DataDir, "webview"),
 		WindowOptions: webview2.WindowOptions{
-			Title: "DCC Lite", Width: 1280, Height: 820, Center: true,
+			Title: "DCC Lite", Width: uint(geom.W), Height: uint(geom.H), Center: true,
 		},
 	})
 	if view == nil {
@@ -264,8 +268,9 @@ func runNative(d nativeDeps) error {
 	defer view.Destroy()
 
 	view.SetTitle("DCC Lite")
-	view.SetSize(960, 620, webview2.HintMin)
+	view.SetSize(minWinW, minWinH, webview2.HintMin)
 	setApplicationIcon(uintptr(view.Window()))
+	restoreWindowGeom(uintptr(view.Window()), geom)
 
 	live := &nativeLive{app: d.App, view: view, parent: uintptr(view.Window()), snap: stateOut{State: "opening", AudioCurrent: -1}}
 	go func() { _, _ = live.vlc() }()
@@ -273,6 +278,7 @@ func runNative(d nativeDeps) error {
 	go live.poll()
 	go live.follow()
 	go live.watchdog()
+	go live.saveGeom(d.DataDir)
 	defer live.close()
 
 	view.Init(fmt.Sprintf(`window.__dccGui = %q;`, strings.TrimRight(d.URL, "/")))
@@ -283,6 +289,45 @@ func runNative(d nativeDeps) error {
 	view.Navigate(d.URL)
 	view.Run()
 	return nil
+}
+
+func restoreWindowGeom(hwnd uintptr, g windowGeom) {
+	if g.X == noWinPos {
+		return
+	}
+	place := winPlacement{Length: uint32(unsafe.Sizeof(winPlacement{})), ShowCmd: swShowNormal,
+		Normal: winRect{int32(g.X), int32(g.Y), int32(g.X + g.W), int32(g.Y + g.H)}}
+	if mon, _, _ := procMonitorFromRect.Call(uintptr(unsafe.Pointer(&place.Normal)), 0); mon == 0 {
+		return
+	}
+	if g.Max {
+		place.ShowCmd = swShowMaximized
+	}
+	_, _, _ = procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&place)))
+}
+
+func (n *nativeLive) saveGeom(dataDir string) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var last windowGeom
+	for range tick.C {
+		if n.closed.Load() {
+			return
+		}
+		place := winPlacement{Length: uint32(unsafe.Sizeof(winPlacement{}))}
+		if n.fsFlag.Load() {
+			continue
+		}
+		if ok, _, _ := procGetWindowPlacement.Call(n.parent, uintptr(unsafe.Pointer(&place))); ok == 0 {
+			continue
+		}
+		r := place.Normal
+		g := windowGeom{X: int(r.Left), Y: int(r.Top), W: int(r.Right - r.Left), H: int(r.Bottom - r.Top), Max: place.ShowCmd == swShowMaximized}
+		if g != last {
+			saveWindowGeom(dataDir, g)
+			last = g
+		}
+	}
 }
 
 func setApplicationIcon(hwnd uintptr) {

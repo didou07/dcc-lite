@@ -313,6 +313,17 @@ function hardenTerminalInput(terminal) {
   for (const [name, value] of Object.entries(hints)) box.setAttribute(name, value);
 }
 
+// Arabic rows use plain spans so the browser orders the words (see .ar-row in app.css)
+const ARABIC_ROW = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+function arabicRows(screen, terminal) {
+  const mark = (start, end) => {
+    const rows = screen.querySelector(".xterm-rows")?.children;
+    if (!rows) return;
+    for (let i = Math.max(0, start); i <= end && i < rows.length; i++) rows[i].classList.toggle("ar-row", ARABIC_ROW.test(rows[i].textContent));
+  };
+  terminal.onRender(({ start, end }) => mark(start, end));
+}
+
 function createTerminalTab({ profileID = "", protocol = term.protocol, port = null, directory = "", initialCommand = "", autoConnect = true, split = null } = {}) {
   directory = directory || deviceByID(profileID)?.start_dir || "";
   if (!window.DCCXterm?.Terminal || !window.DCCXterm?.FitAddon) { toast("The bundled terminal engine could not be loaded.", "error"); return null; }
@@ -330,6 +341,7 @@ function createTerminalTab({ profileID = "", protocol = term.protocol, port = nu
   terminal.loadAddon(fit);
   terminal.open(screen);
   hardenTerminalInput(terminal);
+  arabicRows(screen, terminal);
   terminal.options.disableStdin = true;
   terminal.textarea?.addEventListener("focus", () => { if (term.tabs.has(id) && term.active !== id) activateTab(id); });
   const tab = {
@@ -918,6 +930,20 @@ $("#termCfgShape").addEventListener("change", (event) => { term.custom.cursorSty
 $("#termCfgBlink").addEventListener("change", (event) => { term.custom.blink = event.target.checked; termCfgChanged(); });
 $("#termCfgReset").addEventListener("click", () => { term.custom = { ...TERM_CUSTOM_DEFAULT }; term.fontSize = 14; applyTerminalLook(); termCfgRefresh(); });
 $("#termCustomize").addEventListener("click", () => { termCfgRefresh(); openDialog($("#termCfgDialog")); });
+const arabicRowsButton = $("#termArabicRows");
+const arabicRowsOn = () => store.get("termArabicRows", false) === true; // off until the user turns it on
+function syncArabicRows() {
+  const on = arabicRowsOn();
+  document.documentElement.dataset.arabicRows = on ? "on" : "off";
+  arabicRowsButton.classList.toggle("on", on);
+  arabicRowsButton.setAttribute("aria-pressed", String(on));
+}
+arabicRowsButton.addEventListener("click", () => {
+  store.set("termArabicRows", !arabicRowsOn());
+  syncArabicRows();
+  toast(arabicRowsOn() ? "Arabic text display is on" : "Arabic text display is off");
+});
+syncArabicRows();
 $("#termFullscreen").addEventListener("click", async () => {
   const frame = $("#terminalFrame");
   try { if (document.fullscreenElement === frame) await document.exitFullscreen(); else await frame.requestFullscreen(); }

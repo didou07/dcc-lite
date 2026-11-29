@@ -219,10 +219,6 @@ async function liveOsdLoop(gen) {
   }
 }
 
-function liveOsdCtxItems(then) {
-  return [livePopAction(liveOsd.on && !liveOsd.blocked ? "Hide the receiver menus over the video" : "Show the receiver menus over the video", then(liveOsdToggle))];
-}
-
 function liveOsdToggle() {
   liveOsd.on = !liveOsd.on || !!liveOsd.blocked;
   liveOsd.blocked = "";

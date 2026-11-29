@@ -311,8 +311,10 @@ function logsTab(name) {
   for (const b of $$("[data-logtab]")) b.setAttribute("aria-selected", String(b.dataset.logtab === name));
   $("#logsPaneLog").hidden = name !== "log";
   $("#logsPaneFaults").hidden = name !== "faults";
+  $("#logsPaneDevice").hidden = name !== "device";
   $("#logsLive").hidden = name !== "log";
-  if (name === "faults") faultsLoad(); else logsPoll(logs.entries.length === 0);
+  if (name === "device") dlEnter();
+  else if (name === "faults") faultsLoad(); else logsPoll(logs.entries.length === 0);
   if (name === "log") logsRender(true);
 }
 

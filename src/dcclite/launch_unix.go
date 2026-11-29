@@ -10,7 +10,11 @@ import (
 
 func startDetached(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }() // reap the child
+	return nil
 }
 
 func restartSelf(exe string, args []string) error {

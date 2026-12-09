@@ -44,6 +44,12 @@ type ResumableFileTransfer interface {
 	ResumeUpload(context.Context, string, string, func(TransferProgress)) error
 }
 
+// TransferWorkerOpener lets a browsing session hand every transfer its own connection, so listing,
+// renaming and deleting stay responsive while a large file is moving.
+type TransferWorkerOpener interface {
+	OpenTransferWorker(context.Context) (FileTransfer, error)
+}
+
 type FileTimePreserver interface {
 	SetModTime(context.Context, string, time.Time) error
 }

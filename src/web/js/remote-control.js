@@ -204,16 +204,27 @@ function remoteError(message) {
   node.hidden = !message;
   node.textContent = message || "";
 }
+function remoteSeen(digest) {
+  const watch = remote.watch;
+  if (!watch || !digest || digest === watch.base) return;
+  remote.watch = null;
+  window.clearTimeout(remote.shots);
+  lagShow("remote", performance.now() - watch.at);
+}
+// After a key, look at the picture again until it changes. One capture at a time, spaced by how slow the
+// receiver is (never more than about 60% of its time), so a slow receiver is not flooded and a fast one is quick.
 function remoteRefreshScreen(profileID) {
   window.clearTimeout(remote.shots);
-  remote.shotStep = 0;
-  const delays = [500, 1500, 3500];
-  const next = () => {
-    if (profileID !== screenView.profileID || screenView.paused) return;
-    screenRestartNow();
-    if (++remote.shotStep < delays.length) remote.shots = window.setTimeout(next, delays[remote.shotStep] - delays[remote.shotStep - 1]);
+  const run = (remote.shotRun = (remote.shotRun || 0) + 1);
+  const deadline = performance.now() + 7000;
+  const gap = () => Math.max(200, Math.round((screenView.lastMs || 300) * 0.6));
+  const step = () => {
+    if (run !== remote.shotRun || profileID !== screenView.profileID || screenView.paused || !remote.watch) return;
+    if (performance.now() > deadline) { remote.watch = null; lagShow("remote", "no change"); return; }
+    if (!screenView.busy && !document.hidden) screenRestart();
+    remote.shots = window.setTimeout(step, gap());
   };
-  remote.shots = window.setTimeout(next, delays[0]);
+  remote.shots = window.setTimeout(step, gap());
 }
 function remoteFollowChannel(profileID) {
   if (typeof live === "undefined" || !live.on) return;
@@ -235,6 +246,8 @@ function sendRemoteKey(key, long = false, button = null, hardware = false) {
   const profileID = screenView.profileID;
   remote.queue = remote.queue.then(async () => {
     try {
+      const sent = performance.now();
+      remote.watch = { at: sent, base: screenView.digest || "" };
       await post(profileURL(profileID, "remote-key"), { key, ...(long ? { long: true } : {}), ...(hardware || remoteMode() === "telnet" ? { hardware: true } : {}) });
       remoteError("");
       remoteRefreshScreen(profileID);
@@ -313,6 +326,7 @@ async function remoteLoadProfile(device) {
   remote.info = null;
   remote.family = String(device?.web_kind || "").toLowerCase() === "dreamos" || String(device?.web_kind || "").toLowerCase() === "webinterface" ? "dreambox" : "standard";
   buildRemote();
+  if (typeof remoteSigStart === "function") remoteSigStart(id);
   if (!id) return;
   remoteVolumeSync();
   try {

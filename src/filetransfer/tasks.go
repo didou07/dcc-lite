@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/didou07/dcc-lite/src/core"
@@ -30,6 +31,8 @@ type TaskInfo struct {
 
 	Staged    bool      `json:"staged,omitempty"`
 	CanResume bool      `json:"can_resume"`
+	CanPause  bool      `json:"can_pause"`
+	Retry     string    `json:"retry,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -43,6 +46,10 @@ type taskEntry struct {
 	partialPath     string
 	remotePartial   string
 	overwrite       bool
+	rank            int64 // place in the queue: lower runs first
+	ticket          *slotWaiter
+	paused          bool // a pause was asked for; the cancel that follows becomes "paused", not "cancelled"
+	resumable       bool
 	sourceSize      int64
 	sourceModTimeNS int64
 	lastProgressAt  time.Time
@@ -123,7 +130,7 @@ func (m *Manager) startTransfer(sessionID, direction, localRelative, remotePath 
 	canResume := supportsResume && !isDirectory
 	entry := &taskEntry{
 		info:   TaskInfo{ID: id, SessionID: sessionID, Direction: direction, LocalPath: localRelative, RemotePath: remotePath, IsDirectory: isDirectory, State: "queued", CanResume: canResume, Staged: staged, CreatedAt: now, UpdatedAt: now},
-		cancel: cancel, session: session, local: local, localAbsolute: localAbsolute, overwrite: overwrite,
+		cancel: cancel, session: session, local: local, localAbsolute: localAbsolute, overwrite: overwrite, resumable: canResume,
 	}
 	if direction == "download" && !isDirectory {
 		entry.partialPath = partialDownloadPath(localAbsolute, id)
@@ -153,6 +160,9 @@ func (m *Manager) startTransfer(sessionID, direction, localRelative, remotePath 
 			return TaskInfo{}, errors.New("transfer task queue is full")
 		}
 	}
+	m.nextRank++
+	entry.rank = m.nextRank
+	entry.ticket = m.slots.enqueue(id, entry.rank)
 	m.tasks[id] = entry
 	m.mu.Unlock()
 	for _, stale := range pruned {
@@ -174,13 +184,11 @@ func partialRemotePath(target, id string) string {
 
 func (m *Manager) runTransfer(ctx context.Context, task *taskEntry, resume bool) {
 	defer task.cancel()
-	select {
-	case m.queue <- struct{}{}:
-	case <-ctx.Done():
+	if err := m.slots.wait(ctx, task.ticket); err != nil {
 		m.finishTask(task, "cancelled", "")
 		return
 	}
-	defer func() { <-m.queue }()
+	defer m.slots.release()
 	m.updateTask(task, func(info *TaskInfo) { info.State = "running" })
 	started := time.Now()
 	flog.Info("transfer started", "task", task.info.ID, "direction", task.info.Direction, "remote_path", task.info.RemotePath, "resume", resume)
@@ -189,57 +197,54 @@ func (m *Manager) runTransfer(ctx context.Context, task *taskEntry, resume bool)
 		m.finishTask(task, "failed", "file transfer session is unavailable")
 		return
 	}
-	session.mu.Lock()
-	defer session.mu.Unlock()
+	adapter, release, err := m.transferAdapter(ctx, session)
+	if err != nil {
+		if ctx.Err() != nil {
+			m.finishTask(task, "cancelled", "")
+		} else {
+			m.finishTask(task, "failed", err.Error())
+		}
+		return
+	}
+	defer release()
 	if err := ctx.Err(); err != nil {
 		m.finishTask(task, "cancelled", "")
 		return
 	}
-	if session.closed {
-		m.finishTask(task, "failed", "file transfer session closed")
-		return
+	var topBytes, seenBytes atomic.Int64
+	progress := func(p core.TransferProgress) {
+		if p.BytesDone > topBytes.Load() {
+			topBytes.Store(p.BytesDone)
+		}
+		m.updateTransferProgress(task, p)
 	}
-	progress := func(p core.TransferProgress) { m.updateTransferProgress(task, p) }
-	var err error
-	resumable, supportsResume := session.adapter.(core.ResumableFileTransfer)
-	if task.info.Direction == "upload" {
-		err = checkRemoteDestination(ctx, session.adapter, task.info.RemotePath, task.info.IsDirectory, task.overwrite)
-		if err == nil && task.info.IsDirectory {
-			err = uploadDirectory(ctx, session.adapter, task.localAbsolute, task.info.RemotePath, task.overwrite, progress)
-		} else if err == nil && resume {
-			if !supportsResume {
-				err = errors.New("this transfer protocol cannot resume partial uploads")
-			} else {
-				err = resumable.ResumeUpload(ctx, task.localAbsolute, task.remotePartial, progress)
-			}
-		} else if err == nil {
-			destination := task.info.RemotePath
-			if supportsResume {
-				destination = task.remotePartial
-			}
-			err = session.adapter.Upload(ctx, task.localAbsolute, destination, progress)
-		}
-		if err == nil && !task.info.IsDirectory && supportsResume {
-			m.preserveUploadTime(task, session.adapter, ctx)
-			err = commitRemoteFile(ctx, session.adapter, task.remotePartial, task.info.RemotePath, task.overwrite, task.info.ID)
-		}
-	} else if task.info.IsDirectory {
-		err = downloadDirectory(ctx, session.adapter, task.local, task.info.RemotePath, task.info.LocalPath, task.overwrite, progress)
-	} else if supportsResume {
-		if resume {
-			err = resumable.ResumeDownload(ctx, task.info.RemotePath, task.partialPath, progress)
-		} else {
-			err = resumable.DownloadPartial(ctx, task.info.RemotePath, task.partialPath, progress)
-		}
-		if err == nil {
-			err = task.local.ReplaceTemp(task.partialPath, task.info.LocalPath, task.overwrite)
-		}
+	progressed := func() bool {
+		top := topBytes.Load()
+		moved := top > seenBytes.Load()
+		seenBytes.Store(top)
+		return moved
+	}
+	onRetry := func(attempt int) {
+		m.updateTask(task, func(info *TaskInfo) {
+			info.Retry = fmt.Sprintf("%d/%d", attempt, maxAutoRetries)
+		})
+		flog.Warn("transfer interrupted, retrying", "task", task.info.ID, "attempt", attempt, "remote_path", task.info.RemotePath)
+	}
+	if task.info.IsDirectory {
+		adapter = &retryingAdapter{FileTransfer: adapter, onRetry: onRetry}
+		err = m.executeTransfer(ctx, task, adapter, false, progress)
 	} else {
-		err = downloadFile(ctx, session.adapter, task.local, task.info.RemotePath, task.info.LocalPath, task.overwrite, progress)
+		err = retryTransient(ctx, onRetry, func(attempt int) error {
+			if attempt > 0 {
+				m.updateTask(task, func(info *TaskInfo) { info.State = "running" })
+			}
+			// After the first attempt the partial file is on disk (or on the receiver): carry on from it.
+			return m.executeTransfer(ctx, task, adapter, resume || attempt > 0, progress)
+		}, progressed)
 	}
 	if err != nil {
 		state := "failed"
-		if errors.Is(err, context.Canceled) {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			state = "cancelled"
 		}
 		m.finishTask(task, state, err.Error())
@@ -256,6 +261,7 @@ func (m *Manager) runTransfer(ctx context.Context, task *taskEntry, resume bool)
 	m.updateTask(task, func(info *TaskInfo) {
 		info.State = "completed"
 		info.CanResume = false
+		info.Retry = ""
 		info.Progress.Fraction = 1
 		info.UpdatedAt = time.Now().UTC()
 	})
@@ -268,6 +274,73 @@ func (m *Manager) runTransfer(ctx context.Context, task *taskEntry, resume bool)
 	if task.info.Staged && task.info.Direction == "upload" {
 		removeStagedFiles(task)
 	}
+}
+
+// transferAdapter gives a transfer its own connection, or holds the browsing one if refused.
+func (m *Manager) transferAdapter(ctx context.Context, session *managedSession) (core.FileTransfer, func(), error) {
+	if opener, ok := session.adapter.(core.TransferWorkerOpener); ok {
+		openCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		worker, err := opener.OpenTransferWorker(openCtx)
+		cancel()
+		if err == nil {
+			return worker, func() { _ = worker.Close() }, nil
+		}
+		if ctx.Err() != nil {
+			return nil, func() {}, ctx.Err()
+		}
+		flog.Warn("no separate transfer connection, using the browsing connection", "error", err)
+	}
+	session.mu.Lock()
+	if session.closed {
+		session.mu.Unlock()
+		return nil, func() {}, errors.New("file transfer session closed")
+	}
+	return session.adapter, session.mu.Unlock, nil
+}
+
+func (m *Manager) executeTransfer(ctx context.Context, task *taskEntry, adapter core.FileTransfer, resume bool, progress func(core.TransferProgress)) error {
+	if task.info.Direction == "delete" {
+		return executeDelete(ctx, task, adapter, progress)
+	}
+	resumable, supportsResume := adapter.(core.ResumableFileTransfer)
+	var err error
+	if task.info.Direction == "upload" {
+		err = checkRemoteDestination(ctx, adapter, task.info.RemotePath, task.info.IsDirectory, task.overwrite)
+		if err == nil && task.info.IsDirectory {
+			err = uploadDirectory(ctx, adapter, task.localAbsolute, task.info.RemotePath, task.overwrite, progress)
+		} else if err == nil && resume {
+			if !supportsResume {
+				err = errors.New("this transfer protocol cannot resume partial uploads")
+			} else {
+				err = resumable.ResumeUpload(ctx, task.localAbsolute, task.remotePartial, progress)
+			}
+		} else if err == nil {
+			destination := task.info.RemotePath
+			if supportsResume {
+				destination = task.remotePartial
+			}
+			err = adapter.Upload(ctx, task.localAbsolute, destination, progress)
+		}
+		if err == nil && !task.info.IsDirectory && supportsResume {
+			m.preserveUploadTime(task, adapter, ctx)
+			err = commitRemoteFile(ctx, adapter, task.remotePartial, task.info.RemotePath, task.overwrite, task.info.ID)
+		}
+	} else if task.info.IsDirectory {
+		err = downloadDirectory(ctx, adapter, task.local, task.info.RemotePath, task.info.LocalPath, task.overwrite, progress)
+	} else if supportsResume {
+		if resume {
+			err = resumable.ResumeDownload(ctx, task.info.RemotePath, task.partialPath, progress)
+		} else {
+			// A leftover partial from an earlier failed attempt would make O_EXCL fail.
+			err = resumable.DownloadPartial(ctx, task.info.RemotePath, task.partialPath, progress)
+		}
+		if err == nil {
+			err = task.local.ReplaceTemp(task.partialPath, task.info.LocalPath, task.overwrite)
+		}
+	} else {
+		err = downloadFile(ctx, adapter, task.local, task.info.RemotePath, task.info.LocalPath, task.overwrite, progress)
+	}
+	return err
 }
 
 func commitRemoteFile(ctx context.Context, adapter core.FileTransfer, partialPath, remotePath string, overwrite bool, taskID string) error {
@@ -427,6 +500,9 @@ func (m *Manager) updateTransferProgress(task *taskEntry, progress core.Transfer
 		return
 	}
 	now := time.Now()
+	if progress.BytesDone > task.lastProgress {
+		current.info.Retry = ""
+	}
 	progress, task.smoothedSpeed, task.lastProgress, task.lastProgressAt = estimateTransferProgress(
 		progress, task.lastProgress, task.lastProgressAt, task.smoothedSpeed, now,
 	)
@@ -480,11 +556,15 @@ func (m *Manager) finishTask(task *taskEntry, state, message string) {
 	if !ok {
 		return
 	}
+	if state == "cancelled" && current.paused {
+		state, message = "paused", ""
+	}
 	current.info.State = state
 	current.info.Error = message
+	current.info.Retry = ""
 	current.info.UpdatedAt = time.Now().UTC()
 	_, supportsResume := current.session.adapter.(core.ResumableFileTransfer)
-	current.info.CanResume = (state == "failed" || state == "cancelled") && !current.info.IsDirectory && supportsResume
+	current.info.CanResume = (state == "failed" || state == "cancelled" || state == "paused") && !current.info.IsDirectory && supportsResume && current.info.Direction != "delete"
 }
 
 func (m *Manager) ResumeTask(id string) (TaskInfo, error) {
@@ -494,9 +574,13 @@ func (m *Manager) ResumeTask(id string) (TaskInfo, error) {
 		m.mu.Unlock()
 		return TaskInfo{}, ErrTaskNotFound
 	}
-	if entry.info.State != "failed" && entry.info.State != "cancelled" {
+	if entry.info.State != "failed" && entry.info.State != "cancelled" && entry.info.State != "paused" {
 		m.mu.Unlock()
-		return TaskInfo{}, errors.New("only failed or cancelled transfers can be resumed")
+		return TaskInfo{}, errors.New("only paused, failed or cancelled transfers can be resumed")
+	}
+	if entry.info.Direction == "delete" {
+		m.mu.Unlock()
+		return TaskInfo{}, errors.New("a delete cannot be resumed; start it again")
 	}
 	if !entry.info.CanResume || entry.info.IsDirectory {
 		m.mu.Unlock()
@@ -527,6 +611,11 @@ func (m *Manager) ResumeTask(id string) (TaskInfo, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	entry.cancel = cancel
 	entry.info.State = "queued"
+	m.nextRank++
+	entry.rank = m.nextRank
+	entry.ticket = m.slots.enqueue(entry.info.ID, entry.rank)
+	entry.paused = false
+	entry.info.Retry = ""
 	entry.info.Error = ""
 	entry.info.Warning = ""
 	entry.info.CanResume = false
@@ -547,9 +636,9 @@ func (m *Manager) RestartTask(id string) (TaskInfo, error) {
 		m.mu.Unlock()
 		return TaskInfo{}, ErrTaskNotFound
 	}
-	if entry.info.State != "failed" && entry.info.State != "cancelled" {
+	if entry.info.State != "failed" && entry.info.State != "cancelled" && entry.info.State != "paused" {
 		m.mu.Unlock()
-		return TaskInfo{}, errors.New("only failed or cancelled transfers can be restarted")
+		return TaskInfo{}, errors.New("only paused, failed or cancelled transfers can be restarted")
 	}
 	if m.closed || entry.session == nil {
 		m.mu.Unlock()
@@ -580,6 +669,11 @@ func (m *Manager) RestartTask(id string) (TaskInfo, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	entry.cancel = cancel
 	entry.info.State = "queued"
+	m.nextRank++
+	entry.rank = m.nextRank
+	entry.ticket = m.slots.enqueue(entry.info.ID, entry.rank)
+	entry.paused = false
+	entry.info.Retry = ""
 	entry.info.Error = ""
 	entry.info.Warning = ""
 	entry.info.CanResume = false
@@ -621,8 +715,7 @@ func (m *Manager) Task(id string) (TaskInfo, error) {
 	if !ok {
 		return TaskInfo{}, ErrTaskNotFound
 	}
-	m.clearStaleTransferRateLocked(entry, time.Now())
-	return entry.info, nil
+	return m.snapshotLocked(entry, time.Now()), nil
 }
 
 func (m *Manager) Tasks() []TaskInfo {
@@ -631,11 +724,17 @@ func (m *Manager) Tasks() []TaskInfo {
 	out := make([]TaskInfo, 0, len(m.tasks))
 	now := time.Now()
 	for _, entry := range m.tasks {
-		m.clearStaleTransferRateLocked(entry, now)
-		out = append(out, entry.info)
+		out = append(out, m.snapshotLocked(entry, now))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
+}
+
+func (m *Manager) snapshotLocked(entry *taskEntry, now time.Time) TaskInfo {
+	m.clearStaleTransferRateLocked(entry, now)
+	info := entry.info
+	info.CanPause = (info.State == "running" || info.State == "queued") && entry.resumable && !entry.paused
+	return info
 }
 
 func (m *Manager) clearStaleTransferRateLocked(entry *taskEntry, now time.Time) {
@@ -705,7 +804,12 @@ func (m *Manager) CancelTask(id string) error {
 		case "completed", "failed", "cancelled":
 			m.mu.Unlock()
 			return errors.New("transfer task is already finished")
+		case "paused":
+			entry.info.State = "cancelled"
+			entry.paused = false
+			entry.info.UpdatedAt = time.Now().UTC()
 		default:
+			entry.paused = false
 			entry.cancel()
 		}
 	}
@@ -748,4 +852,90 @@ func (m *Manager) pruneTasksLocked() []*taskEntry {
 		}
 	}
 	return removed
+}
+
+// PauseTask stops a running or waiting file transfer but keeps what was already moved, so
+// ResumeTask carries on from there. Folder transfers cannot be paused, only cancelled.
+func (m *Manager) PauseTask(id string) error {
+	m.mu.Lock()
+	entry, ok := m.tasks[id]
+	if !ok {
+		m.mu.Unlock()
+		return ErrTaskNotFound
+	}
+	if entry.info.State != "running" && entry.info.State != "queued" {
+		m.mu.Unlock()
+		return errors.New("only a running or waiting transfer can be paused")
+	}
+	if !entry.resumable {
+		m.mu.Unlock()
+		return errors.New("a folder transfer cannot be paused; cancel it and start again")
+	}
+	entry.paused = true
+	cancel := entry.cancel
+	m.mu.Unlock()
+	cancel()
+	return nil
+}
+
+// PauseAll pauses every running or waiting file transfer and returns how many it paused.
+func (m *Manager) PauseAll() int {
+	m.mu.Lock()
+	ids := make([]string, 0)
+	for id, entry := range m.tasks {
+		if (entry.info.State == "running" || entry.info.State == "queued") && entry.resumable && !entry.paused {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	paused := 0
+	for _, id := range ids {
+		if m.PauseTask(id) == nil {
+			paused++
+		}
+	}
+	return paused
+}
+
+// ResumeAll resumes every paused transfer, oldest first, and returns how many it resumed.
+func (m *Manager) ResumeAll() int {
+	m.mu.Lock()
+	type paused struct {
+		id      string
+		created time.Time
+	}
+	var list []paused
+	for id, entry := range m.tasks {
+		if entry.info.State == "paused" {
+			list = append(list, paused{id, entry.info.CreatedAt})
+		}
+	}
+	m.mu.Unlock()
+	sort.Slice(list, func(i, j int) bool { return list[i].created.Before(list[j].created) })
+	resumed := 0
+	for _, item := range list {
+		if _, err := m.ResumeTask(item.id); err == nil {
+			resumed++
+		}
+	}
+	return resumed
+}
+
+// PrioritizeTask moves a waiting transfer to the front of the queue.
+func (m *Manager) PrioritizeTask(id string) error {
+	m.mu.Lock()
+	entry, ok := m.tasks[id]
+	state := ""
+	if ok {
+		state = entry.info.State
+	}
+	m.mu.Unlock()
+	if !ok {
+		return ErrTaskNotFound
+	}
+	if state != "queued" {
+		return errors.New("only a waiting transfer can be moved to the front")
+	}
+	m.slots.promote(id)
+	return nil
 }

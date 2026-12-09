@@ -99,6 +99,22 @@ function deviceBriefRow(profile) {
   if (disk?.text) item(`${disk.name ? `${disk.name} ` : ""}${disk.text}`, "disk", "Disk");
   return items.length ? h("div", { class: "device-brief", "aria-label": "Receiver status" }, ...items) : null;
 }
+async function deviceStandbyToggle(profile) {
+  const standby = deviceBrief.get(profile.id)?.data?.signal?.standby;
+  const action = standby === true ? "wakeup" : standby === false ? "standby" : "toggle";
+  try {
+    await post(profileURL(profile.id, "power"), { action });
+    toast(action === "wakeup" ? "Waking the receiver up…" : action === "standby" ? "Receiver goes to standby" : "Toggle standby");
+    window.setTimeout(() => { if (devices.status.get(profile.id)?.state === "online") loadBrief(profile.id); }, 2500);
+  } catch (error) { toast(error.message, "error"); }
+}
+function devicePowerButton(profile) {
+  const state = devices.status.get(profile.id)?.state;
+  const standby = deviceBrief.get(profile.id)?.data?.signal?.standby === true;
+  const button = iconButton("power", "Power: standby, restart, reboot, deep standby, sleep timer, recording", () => openPowerDialog(profile.id), standby ? "standby" : "");
+  button.disabled = state === "checking" || !state;
+  return button;
+}
 function siteCard(profile) {
   const status = devices.status.get(profile.id);
   return h("article", { class: `device-card${profile.id === devices.currentID ? " current" : ""}`, dataset: { id: profile.id, color: profile.color || "" }, tabindex: "0", "aria-label": `${profile.name} (${profile.host})`,
@@ -114,7 +130,7 @@ function siteCard(profile) {
       h("div", { class: "device-menu" },
         iconButton("star", profile.favorite ? "Unpin from the top" : "Pin to the top", () => saveSiteMeta(profile, { favorite: !profile.favorite }), profile.favorite ? "on" : ""),
         iconButton("list", "Receiver information (image, signal, tuners, disks)", () => toggleDeviceInfo(profile.id)),
-        status && status.state !== "online" && status.state !== "checking" ? iconButton("power", "Wake the receiver over the network (Wake-on-LAN)", () => wakeOnLan(profile.id, (message) => message && toast(message, "error"))) : null,
+        devicePowerButton(profile),
         iconButton("refresh", "Check this device", () => testDevice(profile.id)),
         iconButton("plug", "Connection check", () => openDiagnose(profile)),
         iconButton("edit", "Edit device", () => openDeviceDialog(profile)),
@@ -142,7 +158,8 @@ function openSiteMenu(profile, x, y) {
     { label: "Check this device", icon: "refresh", run: () => testDevice(profile.id) },
     { label: "Connection check", icon: "plug", run: () => openDiagnose(profile) },
     { label: deviceInfoState.has(profile.id) ? "Hide receiver information" : "Receiver information", icon: "list", run: () => toggleDeviceInfo(profile.id) },
-    ...(offline ? [{ label: "Wake the receiver (Wake-on-LAN)", icon: "power", run: () => wakeOnLan(profile.id, (message) => message && toast(message, "error")) }] : []),
+    offline ? { label: "Wake the receiver (Wake-on-LAN)", icon: "power", run: () => wakeOnLan(profile.id, (message) => message && toast(message, "error")) }
+      : { label: "Power…", icon: "power", run: () => openPowerDialog(profile.id) },
     "-",
     { label: profile.favorite ? "Unpin from the top" : "Pin to the top", icon: "star", run: () => saveSiteMeta(profile, { favorite: !profile.favorite }) },
     { label: "Copy address", icon: "copy", run: async () => { toast(await clipboardWrite(profile.host) ? "Address copied" : "Could not copy", "info"); } },

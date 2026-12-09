@@ -16,4 +16,8 @@ assert(devices.includes('typeof filesLeave === "function"'), "leaving the FTP pa
 const css = fs.readFileSync(root + "/app.css", "utf8");
 assert(!/\.pane\.drop(?:-os)?\s*\{[^}]*outline\s*:/s.test(css), "FTP drop state does not draw a dashed outline");
 assert(/\.pane\.drop \.pane-head, \.pane\.drop-os \.pane-head\s*\{[^}]*background:\s*color-mix/.test(css), "FTP drop state tints the panel header (no outline)");
+assert(html.includes('data-act="quick"') && !html.includes('data-act="bookmarks"'), "quick access replaces the star in both panes");
+assert(/data-act="quick"[^\n]*\n\s*<label class="check"><input type="checkbox" data-role="hidden">/.test(html), "quick access sits left of Hidden");
+assert(files.includes('"data-no-i18n": "", title: isLinkEntry(entry)') && files.includes('"data-no-i18n": "", text: part'), "file, folder and path names are never translated");
+assert(!/"boot":\s*"/.test(fs.readFileSync(root + "/js/i18n-extra.js", "utf8")), "no bare boot translation");
 console.log("files page: all checks passed");

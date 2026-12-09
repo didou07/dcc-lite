@@ -881,7 +881,7 @@ $("#termSave").addEventListener("click", () => {
 function applyTerminalLook() {
   const options = terminalOptions(), frame = $("#terminalFrame");
   $("#termFontLabel").textContent = String(term.fontSize);
-  for (const b of $$("#termTheme .term-swatch")) b.setAttribute("aria-checked", String(b.dataset.v === term.theme));
+  $("#termTheme").setAttribute("aria-pressed", String(term.theme === "light"));
   frame.dataset.theme = term.theme;
   frame.style.background = term.custom.bg || "";
   for (const tab of term.tabs.values()) for (const [key, value] of Object.entries(options)) tab.terminal.options[key] = value;
@@ -890,10 +890,8 @@ function applyTerminalLook() {
 }
 $("#termFontDown").addEventListener("click", () => { term.fontSize = Math.max(9, term.fontSize - 1); applyTerminalLook(); });
 $("#termFontUp").addEventListener("click", () => { term.fontSize = Math.min(28, term.fontSize + 1); applyTerminalLook(); });
-$("#termTheme").addEventListener("click", (event) => {
-  const pick = event.target.closest(".term-swatch");
-  if (!pick) return;
-  term.theme = pick.dataset.v;
+$("#termTheme").addEventListener("click", () => {
+  term.theme = term.theme === "light" ? "black" : "light";
   Object.assign(term.custom, { bg: "", fg: "", cursor: "", sel: "" });
   applyTerminalLook();
 });

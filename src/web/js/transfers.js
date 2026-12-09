@@ -66,7 +66,7 @@ function transferName(task) {
 
 function taskSignature(task) {
   const p = task.progress || {};
-  return [task.state, Math.round((p.fraction || 0) * 1000), Math.round((p.speed_bytes_per_second || 0) / 1024), p.eta_seconds || 0, p.bytes_done || 0, task.error || "", task.warning || "", task.can_resume ? 1 : 0, files.fetched.has(task.id) ? 1 : 0].join("|");
+  return [task.state, Math.round((p.fraction || 0) * 1000), Math.round((p.speed_bytes_per_second || 0) / 1024), p.eta_seconds || 0, p.bytes_done || 0, task.error || "", task.warning || "", task.can_resume ? 1 : 0, task.can_pause ? 1 : 0, task.retry || "", files.fetched.has(task.id) ? 1 : 0].join("|");
 }
 function rowActions(...buttons) { return h("div", { class: "t-actions" }, ...buttons.filter(Boolean)); }
 function taskRow(task) {
@@ -75,21 +75,30 @@ function taskRow(task) {
   const done = task.progress?.bytes_done || 0, total = task.progress?.bytes_total || 0;
   const speed = Number(task.progress?.speed_bytes_per_second || 0);
   const toDevice = task.staged && task.direction === "download";
-  const meta = task.state === "queued" ? "Waiting"
-    : live ? [`${percent}%`, speed > 0 ? `${formatBytes(speed)}/s` : "", formatETA(task.progress?.eta_seconds)].filter(Boolean).join(" · ")
+  const removing = task.direction === "delete";
+  const meta = removing ? (task.state === "queued" ? "Waiting"
+    : task.state === "running" ? (done ? `Deleting… ${done} item${done === 1 ? "" : "s"} removed` : "Deleting…")
+    : task.state === "completed" ? `Deleted${done > 1 ? ` · ${done} items` : ""}`
+    : task.state === "cancelled" ? (done ? `Stopped · ${done} item${done === 1 ? "" : "s"} already deleted` : "Cancelled") : "Failed")
+    : task.state === "queued" ? "Waiting"
+    : task.state === "paused" ? `Paused${percent ? ` at ${percent}%` : ""}`
+    : live ? task.retry ? `Reconnecting (attempt ${task.retry})…` : [`${percent}%`, speed > 0 ? `${formatBytes(speed)}/s` : "", formatETA(task.progress?.eta_seconds)].filter(Boolean).join(" · ")
     : task.state === "completed" ? (toDevice ? (files.fetched.has(task.id) ? "Saved to this device" : "Ready to save") : `Done${done ? ` · ${formatBytes(done)}` : ""}`)
     : task.state === "cancelled" ? "Cancelled" : "Failed";
-  const bar = h("div", { class: `bar${task.state === "queued" ? " indeterminate" : ""}` }, h("i"));
+  const bar = h("div", { class: `bar${task.state === "queued" || removing ? " indeterminate" : ""}` }, h("i"));
   bar.firstElementChild.style.width = `${percent}%`;
-  const terminal = task.state === "failed" || task.state === "cancelled";
+  const paused = task.state === "paused";
+  const terminal = task.state === "failed" || task.state === "cancelled" || paused;
   const buttons = [];
-  if (live) buttons.push(iconButton("x", "Cancel transfer", () => transferAction(task.id, "cancel")));
+  if (task.can_pause) buttons.push(iconButton("pause", "Pause (keeps what was already sent)", () => transferAction(task.id, "pause")));
+  if (task.state === "queued") buttons.push(iconButton("up", "Move to the front of the line", () => transferAction(task.id, "prioritize")));
+  if (live || paused) buttons.push(iconButton("x", removing ? "Stop deleting" : "Cancel transfer", () => transferAction(task.id, "cancel")));
   if (toDevice && task.state === "completed" && !files.fetched.has(task.id)) buttons.push(iconButton("download", "Save to this device", () => saveStagedDownload(task)));
   if (terminal && task.can_resume) buttons.push(iconButton("play", "Resume from the partial file", () => transferAction(task.id, "resume")), iconButton("refresh", "Start over", () => transferAction(task.id, "restart")));
   if (terminal && !task.can_resume && !task.staged) buttons.push(iconButton("refresh", "Try again", () => retryTransfer(task)));
-  const sizes = total ? `${formatBytes(done)} / ${formatBytes(total)}` : formatBytes(done);
-  const where = task.staged ? task.remote_path : `${task.local_path} ↔ ${task.remote_path}`;
-  const icons = task.direction === "upload" ? "upload" : "download";
+  const sizes = removing ? "" : total ? `${formatBytes(done)} / ${formatBytes(total)}` : formatBytes(done);
+  const where = removing || task.staged ? task.remote_path : `${task.local_path} ↔ ${task.remote_path}`;
+  const icons = removing ? "trash" : task.direction === "upload" ? "upload" : "download";
   return h("div", { class: "transfer", dataset: { state: task.state, id: task.id } },
     h("span", { class: "t-dir" }, icon(icons, "sm")),
     h("div", { class: "t-main" },
@@ -97,7 +106,7 @@ function taskRow(task) {
         h("span", { class: "t-name", title: `${where}\n${sizes}`, text: `${task.is_directory ? "📁 " : ""}${transferName(task)}` }),
         task.staged ? h("span", { class: "t-tag", text: "Your device" }) : null,
         h("span", { class: "t-meta", text: meta })),
-      task.state === "completed" || terminal ? null : bar,
+      task.state === "completed" || (terminal && !paused) ? null : bar,
       task.error ? h("div", { class: "t-meta err", text: task.error }) : null,
       task.warning ? h("div", { class: "t-meta warn", text: task.warning }) : null),
     rowActions(...buttons));
@@ -351,6 +360,7 @@ async function transferAction(id, action) {
   try {
     if (action === "cancel") await api(transferURL(id), { method: "DELETE" });
     else await post(transferURL(id, `${action}`));
+    if (action === "pause") toast("Transfer paused. Resume continues from the same place.");
     loadTransfers();
   } catch (error) { toastError(error); }
 }
@@ -383,6 +393,7 @@ function syncTransferBadge(active) {
   let done = 0, total = 0;
   for (const t of files.transfers) {
     if (t.state !== "running" && t.state !== "queued") continue;
+    if (t.direction === "delete") continue;
     done += t.progress?.bytes_done || 0; total += t.progress?.bytes_total || 0;
   }
   for (const p of files.pending) {
@@ -402,11 +413,16 @@ $("#xferBadge")?.addEventListener("click", () => showView("files"));
 function renderQueue() {
   const list = $("#transferList");
   const serverLive = (t) => t.state === "running" || t.state === "queued";
+  const pausedCount = files.transfers.filter((t) => t.state === "paused").length;
+  const pausable = files.transfers.some((t) => t.can_pause);
+  const pauseAll = $("#transferPauseAll"), resumeAll = $("#transferResumeAll");
+  if (pauseAll) pauseAll.hidden = !pausable;
+  if (resumeAll) resumeAll.hidden = !pausedCount;
   const pendingLive = files.pending.filter((p) => p.state !== "failed").length;
   const active = files.transfers.filter(serverLive).length + pendingLive;
   const failed = files.transfers.filter((t) => t.state === "failed").length + files.pending.filter((p) => p.state === "failed").length;
   const total = files.transfers.length + files.pending.length;
-  $("#transferSummary").textContent = total ? `${active} active · ${total} total${failed ? ` · ${failed} failed` : ""}` : "No transfers yet";
+  $("#transferSummary").textContent = total ? `${active} active · ${total} total${pausedCount ? ` · ${pausedCount} paused` : ""}${failed ? ` · ${failed} failed` : ""}` : "No transfers yet";
   syncTransferBadge(active);
   $("#transferClear").disabled = !(files.transfers.some((t) => !serverLive(t)) || files.pending.some((p) => p.state === "failed"));
   $("#queuePanel").classList.toggle("empty", !total);
@@ -476,6 +492,12 @@ function setQueueCollapsed(collapsed) {
 }
 $("#transferToggle").addEventListener("click", () => setQueueCollapsed(!$("#queuePanel").classList.contains("collapsed")));
 setQueueCollapsed(Boolean(store.get("queue.collapsed", "")));
+$("#transferPauseAll")?.addEventListener("click", async () => {
+  try { const { paused } = await post("/api/v1/files/transfers/pause-all"); toast(paused ? `Paused ${paused} transfer${paused === 1 ? "" : "s"}` : "Nothing to pause"); loadTransfers(); } catch (error) { toastError(error); }
+});
+$("#transferResumeAll")?.addEventListener("click", async () => {
+  try { const { resumed } = await post("/api/v1/files/transfers/resume-all"); toast(resumed ? `Resumed ${resumed} transfer${resumed === 1 ? "" : "s"}` : "Nothing to resume"); loadTransfers(); } catch (error) { toastError(error); }
+});
 $("#transferClear").addEventListener("click", async () => {
   files.pending = files.pending.filter((p) => p.state !== "failed");
   try { await api("/api/v1/files/transfers", { method: "DELETE" }); loadTransfers(); } catch (error) { toastError(error); }
@@ -606,6 +628,16 @@ document.addEventListener("keydown", (event) => {
   }
   else if (key === "Escape") cmdSelectNone();
 });
+
+(function parallelLimit() {
+  const select = $("#parallelLimit");
+  if (!select) return;
+  const saved = String(store.get("parallelTransfers", 2));
+  if ([...select.options].some((o) => o.value === saved)) select.value = saved;
+  const send = (parallel) => api("/api/v1/files/parallel", { method: "PUT", body: JSON.stringify({ parallel }) }).catch(() => { });
+  send(Number(select.value));
+  select.addEventListener("change", () => { store.set("parallelTransfers", Number(select.value)); send(Number(select.value)); toast(`Up to ${select.value} transfer${select.value === "1" ? "" : "s"} at a time`); });
+})();
 
 (function speedLimit() {
   const select = $("#speedLimit");

@@ -360,6 +360,28 @@ func (s *Server) removeRemoteFile(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) startRemoteDelete(w http.ResponseWriter, r *http.Request) {
+	logAction(w, r, "remote file delete queued")
+	var input struct {
+		Path      string `json:"path"`
+		Directory bool   `json:"directory"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	task, err := s.app.Files.StartDelete(r.PathValue("id"), input.Path, input.Directory)
+	if errors.Is(err, filetransfer.ErrSessionNotFound) {
+		writeSessionNotFound(w)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+}
+
 func (s *Server) chmodRemoteFile(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Path string `json:"path"`
@@ -558,6 +580,57 @@ func (s *Server) restartFileTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+}
+
+func (s *Server) pauseFileTransfer(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.Files.PauseTask(r.PathValue("id")); err != nil {
+		status := http.StatusUnprocessableEntity
+		if errors.Is(err, filetransfer.ErrTaskNotFound) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) prioritizeFileTransfer(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.Files.PrioritizeTask(r.PathValue("id")); err != nil {
+		status := http.StatusUnprocessableEntity
+		if errors.Is(err, filetransfer.ErrTaskNotFound) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) pauseAllFileTransfers(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"paused": s.app.Files.PauseAll()})
+}
+
+func (s *Server) resumeAllFileTransfers(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"resumed": s.app.Files.ResumeAll()})
+}
+
+func (s *Server) getParallelTransfers(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"parallel": s.app.Files.MaxParallel()})
+}
+
+func (s *Server) setParallelTransfers(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Parallel int `json:"parallel"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if input.Parallel < 1 || input.Parallel > 6 {
+		writeError(w, http.StatusBadRequest, "parallel must be between 1 and 6")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"parallel": s.app.Files.SetMaxParallel(input.Parallel)})
 }
 
 func writeBytes(w http.ResponseWriter, file filetransfer.BinaryFile) {

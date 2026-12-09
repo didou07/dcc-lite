@@ -26,40 +26,79 @@ const (
 )
 
 var (
-	bootSlotName = regexp.MustCompile(`^[0-9A-Za-z_-]{1,8}$`)
-	bootCodeName = regexp.MustCompile(`^[0-9A-Za-z_-]{0,16}$`)
+	// Receivers differ a lot: slots may be "1", "R" or "Recovery"; boot codes may be a whole
+	// kernel command line. Anything printable is accepted: a slot can only be started when the
+	// receiver itself lists it with the same code, and the values are URL-encoded when sent.
+	bootSlotName = regexp.MustCompile(`^[0-9A-Za-z_.:-]{1,40}$`)
+	bootCodeName = regexp.MustCompile(`^[^\x00-\x1f\x7f]{0,400}$`)
 )
+
+// flexText reads a JSON string, number or boolean as text (receivers are not consistent).
+type flexText string
+
+func (f *flexText) UnmarshalJSON(b []byte) error {
+	var v any
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	switch x := v.(type) {
+	case string:
+		*f = flexText(x)
+	case float64:
+		*f = flexText(strconv.FormatFloat(x, 'f', -1, 64))
+	case bool:
+		*f = flexText(strconv.FormatBool(x))
+	default:
+		*f = ""
+	}
+	return nil
+}
+
+func (f flexText) truthy() bool {
+	switch strings.ToLower(strings.TrimSpace(string(f))) {
+	case "true", "1", "yes", "current":
+		return true
+	}
+	return false
+}
 
 func parseBootSlots(body []byte) []bootSlot {
 	var reply struct {
 		MultiBoot bool `json:"multiboot"`
 		Slots     []struct {
-			Slot      string `json:"slot"`
-			BootCode  string `json:"bootCode"`
-			Label     string `json:"label"`
-			ImageName string `json:"imagename"`
-			Current   bool   `json:"current"`
+			Slot      flexText `json:"slot"`
+			BootCode  flexText `json:"bootCode"`
+			Label     flexText `json:"label"`
+			ImageName flexText `json:"imagename"`
+			Current   flexText `json:"current"`
 		} `json:"slots"`
 	}
-	if json.Unmarshal(body, &reply) != nil || !reply.MultiBoot {
+	if json.Unmarshal(body, &reply) != nil || (!reply.MultiBoot && len(reply.Slots) == 0) {
 		return nil
 	}
 	var slots []bootSlot
 	for _, entry := range reply.Slots {
-		if !bootSlotName.MatchString(entry.Slot) || !bootCodeName.MatchString(entry.BootCode) {
+		slot, code := strings.TrimSpace(string(entry.Slot)), string(entry.BootCode)
+		if !bootSlotName.MatchString(slot) || !bootCodeName.MatchString(code) {
 			continue
 		}
-		label := strings.TrimSpace(entry.Label)
+		label := strings.TrimSpace(string(entry.Label))
 		if label == "" {
-			label = entry.Slot
+			label = slot
 		}
-		if name := strings.TrimSpace(entry.ImageName); name != "" && name != "Unknown" {
+		if name := strings.TrimSpace(string(entry.ImageName)); name != "" && name != "Unknown" && !strings.Contains(label, name) {
 			label += ":" + name
 		}
-		if len(label) > maxBootText {
-			label = label[:maxBootText]
+		label = strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, label)
+		if r := []rune(label); len(r) > maxBootText {
+			label = string(r[:maxBootText])
 		}
-		slots = append(slots, bootSlot{Slot: entry.Slot, Code: entry.BootCode, Label: label, Current: entry.Current})
+		slots = append(slots, bootSlot{Slot: slot, Code: code, Label: label, Current: entry.Current.truthy()})
 		if len(slots) == maxBootSlots {
 			break
 		}

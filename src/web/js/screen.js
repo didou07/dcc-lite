@@ -10,6 +10,11 @@ function screenQuery() {
   const params = new URLSearchParams({ mode: $("#screenMode").value, width: $("#screenWidth").value });
   return profileURL(screenView.profileID, `screen?${params}`);
 }
+const lagText = (ms) => `${Math.round(ms)} ms`;
+function lagShow(kind, ms) {
+  const node = kind === "pic" ? $("#lagPic") : null;
+  if (node) node.textContent = typeof ms === "string" ? ms : lagText(ms);
+}
 function screenShowError(message) {
   const node = $("#screenError");
   node.hidden = !message;
@@ -19,10 +24,20 @@ function screenShowStats(extra = "") {
   const now = performance.now();
   screenView.stamps = screenView.stamps.filter((t) => now - t < 5000);
   const img = $("#screenImg");
-  const parts = [];
-  if (!img.hidden && img.naturalWidth) parts.push(`updated ${new Date(screenView.shownAt || Date.now()).toLocaleTimeString()}`, `${img.naturalWidth}×${img.naturalHeight}`, formatBytes(screenView.blob?.size || 0));
-  if (extra) parts.push(extra);
-  $("#screenStats").textContent = parts.join(" · ");
+  const shown = !img.hidden && Boolean(img.naturalWidth);
+  $("#scrTime").hidden = !shown; $("#scrSize").hidden = !shown;
+  if (shown) {
+    $("#scrTimeText").textContent = new Date(screenView.shownAt || Date.now()).toLocaleTimeString("en-GB", { hour12: false });
+    $("#scrSizeText").textContent = `${img.naturalWidth}×${img.naturalHeight}`;
+  }
+  $("#scrNote").hidden = !extra; $("#scrNote").textContent = extra;
+}
+async function screenDigest(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const stride = Math.max(1, bytes.length >> 15);
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < bytes.length; i += stride) h = Math.imul(h ^ bytes[i], 16777619) >>> 0;
+  return `${bytes.length}.${h.toString(16)}`;
 }
 async function screenSetPicture(blob, gen) {
   const url = URL.createObjectURL(blob);
@@ -53,6 +68,8 @@ async function screenSetPicture(blob, gen) {
   if (previous) window.setTimeout(() => URL.revokeObjectURL(previous), 1000);
   screenView.stamps.push(performance.now());
   screenView.shownAt = Date.now();
+  screenView.digest = await screenDigest(blob);
+  if (typeof remoteSeen === "function") remoteSeen(screenView.digest);
   return true;
 }
 
@@ -61,7 +78,8 @@ async function screenLoop(gen) {
     const auto = $("#screenAuto").checked;
     if ((screenView.paused && !screenView.once) || document.hidden || (typeof liveIsOn === "function" && liveIsOn())) { await screenSleep(500); continue; }
     if (!auto && !screenView.once) { await screenSleep(60000); continue; }
-    const floor = auto ? screenIntervalMs() : 1000;
+    const watching = typeof remote !== "undefined" && remote.watch;
+    const floor = watching ? Math.max(200, Math.round((screenView.lastMs || 300) * 0.6)) : auto ? screenIntervalMs() : 1000;
     const since = performance.now() - screenView.lastStart;
     if (since < floor) {
       await sleep(floor - since);
@@ -75,14 +93,22 @@ async function screenLoop(gen) {
     let delay = screenIntervalMs();
     screenView.once = false;
     try {
+      screenView.busy = true;
       const response = await fetchChecked(screenQuery(), { signal: controller.signal, cache: "no-store" });
       const blob = await response.blob();
+      screenView.busy = false;
       if (gen !== screenView.gen) return;
+      screenView.lastMs = performance.now() - began;
+      const receiverMs = Number(response.headers.get("X-Receiver-Ms"));
+      if (receiverMs > 0) lagShow("pic", receiverMs); // what the receiver itself took, without our queue
+      else if (!screenView.lagShown) lagShow("pic", screenView.lastMs);
+      screenView.lagShown = true;
       if (!(await screenSetPicture(blob, gen))) return;
       screenShowError("");
       screenView.failures = 0;
       screenShowStats();
     } catch (error) {
+      screenView.busy = false;
       if (gen !== screenView.gen) return;
       if (error.name === "AbortError") continue;
       if (error.auth) return;
@@ -103,6 +129,7 @@ function setPauseLabel(paused) {
   $("#screenPause use").setAttribute("href", paused ? "#i-play" : "#i-pause");
 }
 function screenStop() {
+  if (typeof remoteSigStop === "function") remoteSigStop();
   channelsStop();
   screenView.running = false;
   if (typeof liveStop === "function") liveStop();
@@ -124,6 +151,7 @@ function screenLeave() {
   screenStop();
 }
 function screenResume() {
+  if (typeof remoteSigStart === "function") remoteSigStart(screenView.profileID);
   channelsEnter();
   if (typeof liveResume === "function") liveResume();
 }
@@ -176,7 +204,7 @@ function screenEnter() {
   $("#screenWait").hidden = false;
   $("#screenWait").textContent = "Waiting for the first picture…";
   screenShowError("");
-  $("#screenStats").textContent = "";
+  { $("#scrTime").hidden = true; $("#scrSize").hidden = true; $("#scrNote").hidden = true; }
   screenLoop(screenView.gen);
   channelsEnter();
 }

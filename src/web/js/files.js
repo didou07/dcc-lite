@@ -206,7 +206,7 @@ function renderPane(pane) {
     fragment.append(h("tr", {
       class: `row${pane.selected.has(entry.path) ? " selected" : ""}${index === pane.cursor ? " focus" : ""}${isLinkEntry(entry) ? " is-link" : ""}`, dataset: { index }, draggable: "true",
     },
-      h("td", { class: "name", title: isLinkEntry(entry) ? (entry.link_target && entry.link_target !== "?" ? `${entry.name} → ${entry.link_target}` : `${entry.name} (link)`) : entry.name }, entryIcon(entry), h("span", { text: entry.name })),
+      h("td", { class: "name", "data-no-i18n": "", title: isLinkEntry(entry) ? (entry.link_target && entry.link_target !== "?" ? `${entry.name} → ${entry.link_target}` : `${entry.name} (link)`) : entry.name }, entryIcon(entry), h("span", { text: entry.name })),
       h("td", { class: "num muted", dataset: { col: "size" }, text: entry.is_dir ? "—" : formatBytes(entry.size) }),
       h("td", { class: "muted hide-sm", dataset: { col: "modified" }, text: formatDate(entry.modified_at) }),
       h("td", { class: "mode hide-sm", dataset: { col: "mode" }, text: permissionOctal(entry.mode) })));
@@ -250,7 +250,7 @@ function renderCrumbs(pane) {
   parts.forEach((part, index) => {
     current = remote ? (relative ? (current === "." ? part : `${current}/${part}`) : `${current}/${part}`) : (current === "." ? part : `${current}/${part}`);
     crumbs.push(h("span", { class: "crumb-sep", text: "›" }));
-    crumbs.push(h("button", { type: "button", class: `crumb${index === parts.length - 1 ? " last" : ""}`, dataset: { path: current }, text: part }));
+    crumbs.push(h("button", { type: "button", class: `crumb${index === parts.length - 1 ? " last" : ""}`, dataset: { path: current }, "data-no-i18n": "", text: part }));
   });
   pane.crumbs.hidden = false;
   pane.crumbs.replaceChildren(...crumbs);
@@ -540,11 +540,11 @@ for (const pane of Object.values(panes)) {
     pane.sort = { key, dir: pane.sort.key === key && pane.sort.dir === "asc" ? "desc" : "asc" };
     saveSort(pane); renderPane(pane);
   }));
+  $(".filterbar [data-act=\"quick\"]", pane.root).addEventListener("click", (event) => { const rect = event.currentTarget.getBoundingClientRect(); openQuickAccess(pane.kind, rect.left, rect.bottom + 4); });
   $$(".pathbar .icon-btn", pane.root).forEach((button) => button.addEventListener("click", (event) => {
     const act = button.dataset.act;
     if (act === "up") goUp(pane.kind); else if (act === "root") goRoot(pane.kind); else if (act === "refresh") refreshPane(pane.kind);
     else if (act === "clean") cmdCleanPartials();
-    else if (act === "bookmarks") { const rect = button.getBoundingClientRect(); openBookmarks(pane.kind, rect.left, rect.bottom + 4); }
   }));
   pane.root.addEventListener("pointerdown", () => { if (files.active !== pane.kind) setActivePane(pane.kind); });
 }
@@ -1059,37 +1059,47 @@ function cmdSelectNone() {
   clearPaneSelection(panes[files.active]);
 }
 
-function bookmarkKey(kind) { return kind === "remote" ? `bookmarks.remote.${files.profileID || devices.currentID}` : "bookmarks.local"; }
-const ENIGMA2_QUICK_JUMP = [
-  ["Settings & bouquets", "/etc/enigma2"],
-  ["Recordings", "/media/hdd/movie"],
-  ["Hard disk", "/media/hdd"],
-  ["USB drive", "/media/usb"],
-  ["Plugins", "/usr/lib/enigma2/python/Plugins"],
-  ["Skins", "/usr/share/enigma2"],
-  ["Softcam config", "/etc/tuxbox/config"],
-  ["Keys", "/var/keys"],
-  ["Temporary files", "/tmp"],
-  ["Root", "/"],
-];
-function openBookmarks(kind, x, y) {
+const QUICK_DEFAULTS = ["/etc/enigma2", "/media/hdd/movie", "/media/hdd", "/media/usb", "/usr/lib/enigma2/python/Plugins", "/usr/share/enigma2", "/etc/tuxbox/config", "/var/keys", "/tmp", "/boot", "/"].map((path) => ({ path }));
+const quickKey = (kind) => `quick.${kind}`;
+function quickList(kind) {
+  const saved = store.get(quickKey(kind), null);
+  if (Array.isArray(saved)) return saved.filter((e) => e && typeof e.path === "string" && e.path);
+  const old = store.get(kind === "remote" ? `bookmarks.remote.${files.profileID || devices.currentID}` : "bookmarks.local", []);
+  const list = [...(kind === "remote" ? QUICK_DEFAULTS : [])];
+  for (const path of Array.isArray(old) ? old : []) if (!list.some((e) => e.path === path)) list.push({ path });
+  return list;
+}
+const quickSave = (kind, list) => store.set(quickKey(kind), list.slice(0, 40));
+function openQuickAccess(kind, x, y) {
   const pane = panes[kind];
-  const list = store.get(bookmarkKey(kind), []);
-  const has = list.includes(pane.path);
-  const items = [];
-  if (kind === "remote") {
-    items.push({ heading: "Quick jump (Enigma2)" });
-    for (const [label, path] of ENIGMA2_QUICK_JUMP) items.push({ label, icon: "folder", sub: path.length > 22 ? "…" + path.slice(-20) : path, run: () => loadPane(kind, path) });
-    items.push("-");
+  const list = quickList(kind);
+  const items = [{ heading: "Quick access" }];
+  if (!list.length) items.push({ label: "No quick access folders yet", disabled: true });
+  for (const entry of list) {
+    items.push({
+      label: entry.path, icon: "folder", find: entry.path,
+      run: () => loadPane(kind, entry.path),
+      actions: [{ icon: "x", title: "Remove from quick access", danger: true, run: () => { quickSave(kind, quickList(kind).filter((e) => e.path !== entry.path)); toast("Removed from quick access"); } }],
+    });
   }
-  items.push({ heading: "Bookmarks" });
-  if (!list.length) items.push({ label: "No bookmarks yet", disabled: true });
-  for (const path of list) items.push({ label: path, icon: "folder", run: () => loadPane(kind, path) });
   items.push("-");
-  items.push(has
-    ? { label: "Remove this folder", icon: "x", danger: true, run: () => { store.set(bookmarkKey(kind), list.filter((p) => p !== pane.path)); toast("Bookmark removed"); } }
-    : { label: "Bookmark this folder", icon: "star", run: () => { store.set(bookmarkKey(kind), [...list, pane.path].slice(-30)); toast("Bookmark added"); } });
+  const here = list.some((e) => e.path === pane.path);
+  items.push({ label: "Add current folder", icon: "star", disabled: here, run: () => { quickSave(kind, [...list, { path: pane.path }]); toast("Added to quick access"); } });
+  items.push({ label: "Add a path…", icon: "plus", run: () => quickAddPath(kind) });
+  if (kind === "remote") items.push({ label: "Reset to defaults", icon: "refresh", run: () => { quickSave(kind, QUICK_DEFAULTS); toast("Quick access reset"); } });
   openMenu(items, x, y);
+}
+async function quickAddPath(kind) {
+  const value = await ask({
+    title: "Add to quick access", icon: "folder", label: kind === "remote" ? "Folder path on the receiver" : "Folder path on this computer", ok: "Add",
+    validate: (v) => (v.trim() ? (kind === "remote" && !v.trim().startsWith("/") ? "A receiver path starts with /" : "") : "Enter a folder path."),
+  });
+  const path = String(value || "").trim().replace(/(.)\/+$/, "$1");
+  if (!path) return;
+  const list = quickList(kind);
+  if (list.some((e) => e.path === path)) { toast("This path is already in the list"); return; }
+  quickSave(kind, [...list, { path }]);
+  toast("Added to quick access");
 }
 
 async function cmdMkdir() {
@@ -1236,16 +1246,18 @@ async function cmdDelete() {
   const confirmed = await ask({ icon: "trash", title: `Delete ${sel.length === 1 ? "item" : `${sel.length} items`}?`, message: `${names}\n\nThis permanently deletes the selection ${where}${sel.some((e) => e.is_dir) ? ", including everything inside folders" : ""}. It cannot be undone.`, input: false, ok: "Delete", danger: true });
   if (!confirmed) return;
   if (kind === "remote" && !isFileSessionCurrent(sessionID, sessionKey)) { toast("The receiver connection changed. Delete cancelled.", "error"); return; }
-  let failed = 0, last = null;
+  let failed = 0, last = null, queued = 0;
   for (const entry of sel) {
     if (kind === "remote" && !isFileSessionCurrent(sessionID, sessionKey)) { failed++; last = new Error("The receiver connection changed. Remaining items were not deleted."); break; }
     try {
       if (kind === "local") await post("/api/v1/files/local/remove", { path: entry.path });
-      else await post(sessionURL(sessionID, "remove"), { path: entry.path, directory: entry.is_dir });
+      else { await post(sessionURL(sessionID, "remove-task"), { path: entry.path, directory: entry.is_dir }); queued++; }
     } catch (error) { failed++; last = error; if (sessionLost(error)) { handleSessionLost(sessionID); break; } }
   }
-  if (kind === "local" || isFileSessionCurrent(sessionID, sessionKey)) await refreshPane(kind);
+  if (kind === "remote") loadTransfers();
+  else await refreshPane(kind);
   if (failed) { toast(`${failed} item(s) could not be deleted: ${last.message}`, "error"); if (kind === "remote" && sessionLost(last)) handleSessionLost(sessionID); }
+  else if (kind === "remote") toast(`Deleting ${queued} item${queued === 1 ? "" : "s"}: follow it in the transfer queue`);
   else toast(`${sel.length} item${sel.length === 1 ? "" : "s"} deleted`);
 }
 async function cmdCleanPartials() {

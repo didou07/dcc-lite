@@ -92,16 +92,18 @@ func (g *grabState) cached(key string) []byte {
 	return nil
 }
 
-func fetchGrab(ctx context.Context, web deviceWeb, mode string, width int) ([]byte, *grabError) {
+// fetchGrab returns the picture and how long the receiver itself took to produce it
+// (zero when the picture came from the short cache).
+func fetchGrab(ctx context.Context, web deviceWeb, mode string, width int) ([]byte, time.Duration, *grabError) {
 	st := grabStateFor(web.base)
 	key := fmt.Sprintf("%s/%d", mode, width)
 	if msg, left := st.coolingDown(); left > 0 {
-		return nil, &grabError{"web_error", fmt.Sprintf("%s Pausing for %d s.", msg, int(left.Seconds())+1)}
+		return nil, 0, &grabError{"web_error", fmt.Sprintf("%s Pausing for %d s.", msg, int(left.Seconds())+1)}
 	}
 	select {
 	case st.gate <- struct{}{}:
 	case <-ctx.Done():
-		return nil, &grabError{"web_error", "cancelled"}
+		return nil, 0, &grabError{"web_error", "cancelled"}
 	}
 	defer func() {
 		st.mu.Lock()
@@ -116,23 +118,24 @@ func fetchGrab(ctx context.Context, web deviceWeb, mode string, width int) ([]by
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
-			return nil, &grabError{"web_error", "cancelled"}
+			return nil, 0, &grabError{"web_error", "cancelled"}
 		}
 	}
 	if body := st.cached(key); body != nil {
-		return body, nil
+		return body, 0, nil
 	}
 	if msg, left := st.coolingDown(); left > 0 {
-		return nil, &grabError{"web_error", fmt.Sprintf("%s Pausing for %d s.", msg, int(left.Seconds())+1)}
+		return nil, 0, &grabError{"web_error", fmt.Sprintf("%s Pausing for %d s.", msg, int(left.Seconds())+1)}
 	}
 	upstream, cancel := context.WithTimeout(context.WithoutCancel(ctx), grabTimeout)
 	defer cancel()
+	began := time.Now()
 	body, gerr := grabOnce(upstream, web, st, mode, width)
 	if gerr != nil {
-		return nil, gerr
+		return nil, 0, gerr
 	}
 	st.ok(key, body)
-	return body, nil
+	return body, time.Since(began), nil
 }
 
 const maxScreenBytes = 16 << 20
@@ -465,7 +468,7 @@ func (s *Server) deviceScreen(w http.ResponseWriter, r *http.Request) {
 		width = n
 	}
 	web := newDeviceWeb(profile, grabTimeout)
-	body, gerr := fetchGrab(r.Context(), web, mode, width)
+	body, took, gerr := fetchGrab(r.Context(), web, mode, width)
 	if gerr != nil {
 		if r.Context().Err() != nil {
 			return
@@ -480,6 +483,9 @@ func (s *Server) deviceScreen(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Cache-Control", "no-store")
+	if took > 0 {
+		w.Header().Set("X-Receiver-Ms", strconv.FormatInt(took.Milliseconds(), 10))
+	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	_, _ = w.Write(body)
 }

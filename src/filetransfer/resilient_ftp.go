@@ -29,6 +29,7 @@ var (
 	_ core.FileTransfer          = (*ResilientFTP)(nil)
 	_ core.ResumableFileTransfer = (*ResilientFTP)(nil)
 	_ core.FileTimePreserver     = (*ResilientFTP)(nil)
+	_ core.TransferWorkerOpener  = (*ResilientFTP)(nil)
 )
 
 func OpenResilientFTP(ctx context.Context, options FTPOptions) (*ResilientFTP, error) {
@@ -134,6 +135,17 @@ func (r *ResilientFTP) run(ctx context.Context, retry bool, fn func(*FTPClient) 
 	return err
 }
 
+// ListAll is List with hidden files included where the server allows it.
+func (r *ResilientFTP) ListAll(ctx context.Context, remotePath string) ([]core.FileEntry, error) {
+	var entries []core.FileEntry
+	err := r.run(ctx, true, func(c *FTPClient) error {
+		var listErr error
+		entries, listErr = c.ListAll(ctx, remotePath)
+		return listErr
+	})
+	return entries, err
+}
+
 func (r *ResilientFTP) List(ctx context.Context, remotePath string) ([]core.FileEntry, error) {
 	var entries []core.FileEntry
 	err := r.run(ctx, true, func(c *FTPClient) error {
@@ -185,6 +197,21 @@ func (r *ResilientFTP) ResumeDownload(ctx context.Context, remotePath, partialPa
 
 func (r *ResilientFTP) ResumeUpload(ctx context.Context, localPath, remotePath string, progress func(core.TransferProgress)) error {
 	return r.run(ctx, false, func(c *FTPClient) error { return c.ResumeUpload(ctx, localPath, remotePath, progress) })
+}
+
+// OpenTransferWorker opens a separate connection to the same server for one transfer.
+func (r *ResilientFTP) OpenTransferWorker(ctx context.Context) (core.FileTransfer, error) {
+	r.mu.Lock()
+	closed := r.closed
+	r.mu.Unlock()
+	if closed {
+		return nil, ErrSessionNotFound
+	}
+	worker, err := OpenResilientFTP(ctx, r.options)
+	if err != nil {
+		return nil, err
+	}
+	return worker, nil
 }
 
 func (r *ResilientFTP) Close() error {

@@ -15,15 +15,40 @@ import (
 )
 
 type Server struct {
-	t        testing.TB
-	ln       net.Listener
-	mu       sync.Mutex
-	files    map[string][]byte
-	dirs     map[string]bool
-	NoMLSD   bool
-	NoEPSV   bool
-	Password string
-	conns    []net.Conn
+	t      testing.TB
+	ln     net.Listener
+	mu     sync.Mutex
+	files  map[string][]byte
+	dirs   map[string]bool
+	NoMLSD bool
+	// HideDotfiles hides names starting with a dot from MLSD and a plain LIST, like many receivers do.
+	// "LIST -a" still shows them. RMD refuses a folder that still has items inside.
+	HideDotfiles bool
+	NoEPSV       bool
+	Password     string
+	conns        []net.Conn
+
+	// Features, when set, is answered to FEAT. Without it FEAT is "unknown", like a very old server.
+	Features []string
+	// DataDelay sleeps after every 16 KB moved over a data connection, to make transfers last.
+	DataDelay time.Duration
+	// DeleteDelay sleeps before every DELE and RMD, to make a big delete last.
+	DeleteDelay time.Duration
+	maxConns    int
+	// DropSTORAfter makes the next STOR keep only this many bytes and then abort with 426.
+	DropSTORAfter int
+
+	active  int
+	utf8On  bool
+	logins  int
+	maxSeen int
+}
+
+// SetMaxConns refuses control connections beyond n with "421" (0 means no limit).
+func (s *Server) SetMaxConns(n int) {
+	s.mu.Lock()
+	s.maxConns = n
+	s.mu.Unlock()
 }
 
 func Start(t testing.TB) *Server {
@@ -40,9 +65,24 @@ func Start(t testing.TB) *Server {
 				return
 			}
 			s.mu.Lock()
+			if s.maxConns > 0 && s.active >= s.maxConns {
+				s.mu.Unlock()
+				fmt.Fprint(c, "421 too many connections\r\n")
+				c.Close()
+				continue
+			}
+			s.active++
+			if s.active > s.maxSeen {
+				s.maxSeen = s.active
+			}
 			s.conns = append(s.conns, c)
 			s.mu.Unlock()
-			go s.serve(c)
+			go func() {
+				s.serve(c)
+				s.mu.Lock()
+				s.active--
+				s.mu.Unlock()
+			}()
 		}
 	}()
 	t.Cleanup(func() {
@@ -50,6 +90,20 @@ func Start(t testing.TB) *Server {
 		s.DropAll()
 	})
 	return s
+}
+
+// UTF8On reports whether a client switched the server to UTF-8 with OPTS.
+func (s *Server) UTF8On() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.utf8On
+}
+
+// MaxConnections is the most control connections that were open at the same time.
+func (s *Server) MaxConnections() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.maxSeen
 }
 
 // Port is the TCP port the server listens on.
@@ -81,12 +135,19 @@ func (s *Server) Get(name string) ([]byte, bool) {
 }
 
 func (s *Server) listing(dir string, mlsd bool) string {
+	showHidden := false
+	if rest, ok := strings.CutPrefix(dir, "-a"); ok {
+		dir, showHidden = strings.TrimSpace(rest), true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	hidden := func(name string) bool {
+		return s.HideDotfiles && !showHidden && strings.HasPrefix(path.Base(name), ".")
+	}
 	dir = path.Clean("/" + dir)
 	var lines []string
 	for name, data := range s.files {
-		if path.Dir(name) == dir {
+		if path.Dir(name) == dir && !hidden(name) {
 			if mlsd {
 				lines = append(lines, fmt.Sprintf("type=file;size=%d;modify=20240102030405;unix.mode=0644; %s", len(data), path.Base(name)))
 			} else {
@@ -95,7 +156,7 @@ func (s *Server) listing(dir string, mlsd bool) string {
 		}
 	}
 	for d := range s.dirs {
-		if d != "/" && path.Dir(d) == dir {
+		if d != "/" && path.Dir(d) == dir && !hidden(d) {
 			if mlsd {
 				lines = append(lines, "type=dir;modify=20240102030405; "+path.Base(d))
 			} else {
@@ -210,8 +271,12 @@ func (s *Server) serve(c net.Conn) {
 				reply("500 unknown command")
 				continue
 			}
+			listArg := arg
+			if rest, found := strings.CutPrefix(arg, "-a"); found {
+				listArg = strings.TrimSpace(rest)
+			}
 			s.mu.Lock()
-			ok := s.dirs[abs(arg)]
+			ok := s.dirs[abs(listArg)]
 			s.mu.Unlock()
 			if !ok {
 				if data != nil {
@@ -242,7 +307,17 @@ func (s *Server) serve(c net.Conn) {
 				if rest > int64(len(d)) {
 					rest = int64(len(d))
 				}
-				dc.Write(d[rest:])
+				body := d[rest:]
+				for len(body) > 0 {
+					n := min(16<<10, len(body))
+					if _, err := dc.Write(body[:n]); err != nil {
+						break
+					}
+					body = body[n:]
+					if s.DataDelay > 0 {
+						time.Sleep(s.DataDelay)
+					}
+				}
 				dc.Close()
 			}
 			rest = 0
@@ -250,7 +325,28 @@ func (s *Server) serve(c net.Conn) {
 		case "STOR":
 			reply("150 receiving")
 			if dc := accept(); dc != nil {
-				body, _ := io.ReadAll(dc)
+				s.mu.Lock()
+				drop := s.DropSTORAfter
+				s.DropSTORAfter = 0
+				s.mu.Unlock()
+				var body []byte
+				buf := make([]byte, 16<<10)
+				dropped := false
+				for {
+					n, err := dc.Read(buf)
+					body = append(body, buf[:n]...)
+					if drop > 0 && len(body) >= drop {
+						body = body[:drop]
+						dropped = true
+						break
+					}
+					if err != nil {
+						break
+					}
+					if s.DataDelay > 0 {
+						time.Sleep(s.DataDelay)
+					}
+				}
 				dc.Close()
 				s.mu.Lock()
 				old := s.files[abs(arg)]
@@ -259,10 +355,18 @@ func (s *Server) serve(c net.Conn) {
 				}
 				s.files[abs(arg)] = body
 				s.mu.Unlock()
+				rest = 0
+				if dropped {
+					reply("426 connection closed; transfer aborted")
+					continue
+				}
 			}
 			rest = 0
 			reply("226 done")
 		case "DELE":
+			if s.DeleteDelay > 0 {
+				time.Sleep(s.DeleteDelay)
+			}
 			s.mu.Lock()
 			_, ok := s.files[abs(arg)]
 			delete(s.files, abs(arg))
@@ -278,10 +382,31 @@ func (s *Server) serve(c net.Conn) {
 			s.mu.Unlock()
 			reply(`257 "%s" created`, abs(arg))
 		case "RMD":
+			if s.DeleteDelay > 0 {
+				time.Sleep(s.DeleteDelay)
+			}
 			s.mu.Lock()
-			delete(s.dirs, abs(arg))
+			target := abs(arg)
+			busy := false
+			for name := range s.files {
+				if path.Dir(name) == target {
+					busy = true
+				}
+			}
+			for d := range s.dirs {
+				if d != target && path.Dir(d) == target {
+					busy = true
+				}
+			}
+			if !busy {
+				delete(s.dirs, target)
+			}
 			s.mu.Unlock()
-			reply("250 removed")
+			if busy {
+				reply("550 Directory not empty")
+			} else {
+				reply("250 removed")
+			}
 		case "RNFR":
 			rest = 0
 			reply("350 ready")
@@ -300,6 +425,25 @@ func (s *Server) serve(c net.Conn) {
 			reply("200 ok")
 		case "MFMT":
 			reply("500 not supported")
+		case "FEAT":
+			if len(s.Features) == 0 {
+				reply("500 unknown command")
+				continue
+			}
+			fmt.Fprint(c, "211-Features:\r\n")
+			for _, f := range s.Features {
+				fmt.Fprintf(c, " %s\r\n", f)
+			}
+			reply("211 End")
+		case "OPTS":
+			if strings.EqualFold(arg, "UTF8 ON") {
+				s.mu.Lock()
+				s.utf8On = true
+				s.mu.Unlock()
+				reply("200 UTF8 set to on")
+			} else {
+				reply("501 option not understood")
+			}
 		default:
 			reply("500 unknown command")
 		}

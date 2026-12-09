@@ -38,7 +38,12 @@ const ERROR_PATTERNS = [
   [/connection reset|broken pipe|use of closed|unexpected eof|^eof$/i, "Connection dropped. Press Connect."],
   [/not empty/i, "The folder is not empty."],
   [/no such file|not found|does not exist/i, "That item no longer exists."],
-  [/permission denied|\b550\b|read-only file system/i, "The receiver does not allow this."],
+  [/read-only file system|\berofs\b/i, "The receiver's storage is read-only here. Remount it as writable (mount -o remount,rw) and try again."],
+  [/already exists|file exists|\b553\b/i, "An item with that name already exists."],
+  [/is a directory|not a directory|not a regular file/i, "The receiver says that item is a different kind (file or folder) than expected. Refresh the list and try again."],
+  [/text busy|resource busy|device or resource busy|locked|in use/i, "The item is in use on the receiver right now. Stop what uses it, then try again."],
+  [/permission denied|operation not permitted|access denied|not permitted/i, "The receiver's FTP user is not allowed to change this item. Sign in with the root user, or fix the owner or permissions."],
+  [/\b550\b/i, "The receiver refused this action."],
   [/no space left|disk quota/i, "The receiver's storage is full."],
 ];
 const ERROR_BY_STATUS = {

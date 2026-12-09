@@ -34,6 +34,7 @@
   <script src="/js/remote-control.js" defer></script>
   <script src="/js/screen.js" defer></script>
   <script src="/js/signal.js" defer></script>
+  <script src="/js/remote-signal.js" defer></script>
   <script src="/js/power.js" defer></script>
   <script src="/js/channels.js" defer></script>
   <script src="/js/live.js" defer></script>
@@ -104,6 +105,7 @@
     <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></symbol>
     <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M4 16l9-9 6 6-6 6H8zM9 21h11"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7 14h10"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6z"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/></symbol>
     <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></symbol>
@@ -140,6 +142,7 @@
     <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-bug" viewBox="0 0 24 24"><path d="M12 3.5 22 20H2z"/><path d="M12 10v4.5M12 17.2h.01"/></symbol>
+    <symbol id="i-contrast" viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18z" fill="#fff" stroke="none"/><path d="M12 3a9 9 0 0 1 0 18z" fill="#000" stroke="none"/><circle cx="12" cy="12" r="9"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h6M14 7h6M4 12h10M18 12h2M4 17h2M10 17h10"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
     <symbol id="i-sort" viewBox="0 0 24 24"><path d="M8 5v14M4 15l4 4 4-4M16 19V5M12 9l4-4 4 4"/></symbol>
     <symbol id="i-redo" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></symbol>
@@ -303,11 +306,11 @@
             <button type="button" class="icon-btn" data-act="refresh" title="Refresh (Ctrl+R)" aria-label="Refresh"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
             <button type="button" class="icon-btn" data-act="clean" title="Remove unfinished uploads on the receiver" aria-label="Remove unfinished uploads"><svg class="ic" aria-hidden="true"><use href="#i-broom"/></svg></button>
             <input class="path-input" id="remotePath" type="text" spellcheck="false" autocomplete="off" aria-label="Remote path" value="/">
-            <button type="button" class="icon-btn" data-act="bookmarks" title="Bookmarks" aria-label="Bookmarks"><svg class="ic" aria-hidden="true"><use href="#i-star"/></svg></button>
           </div>
           <div class="filterbar">
             <svg class="ic sm"><use href="#i-search"/></svg>
             <input class="filter-input" id="remoteFilter" type="search" placeholder="Filter this folder" aria-label="Filter remote files">
+            <button type="button" class="icon-btn" data-act="quick" title="Quick access" aria-label="Quick access" aria-haspopup="menu"><svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg></button>
             <label class="check"><input type="checkbox" data-role="hidden"> Hidden</label>
           </div>
         </header>
@@ -335,11 +338,11 @@
             <button type="button" class="icon-btn" data-act="root" title="Home folder" aria-label="Home folder"><svg class="ic" aria-hidden="true"><use href="#i-home"/></svg></button>
             <button type="button" class="icon-btn" data-act="refresh" title="Refresh (Ctrl+R)" aria-label="Refresh"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
             <input class="path-input" id="localPath" type="text" spellcheck="false" autocomplete="off" aria-label="Local path" value=".">
-            <button type="button" class="icon-btn" data-act="bookmarks" title="Bookmarks" aria-label="Bookmarks"><svg class="ic" aria-hidden="true"><use href="#i-star"/></svg></button>
           </div>
           <div class="filterbar">
             <svg class="ic sm"><use href="#i-search"/></svg>
             <input class="filter-input" id="localFilter" type="search" placeholder="Filter this folder" aria-label="Filter local files">
+            <button type="button" class="icon-btn" data-act="quick" title="Quick access" aria-label="Quick access" aria-haspopup="menu"><svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg></button>
             <label class="check"><input type="checkbox" data-role="hidden"> Hidden</label>
           </div>
         </header>
@@ -371,6 +374,14 @@
       <header class="queue-head">
         <span class="muted" id="transferSummary">No transfers yet</span>
         <span class="spacer"></span>
+        <label class="small muted" for="parallelLimit">At once</label>
+        <select id="parallelLimit" class="btn sm" title="How many transfers run at the same time">
+          <option value="1">1</option>
+          <option value="2" selected>2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+          <option value="6">6</option>
+        </select>
         <label class="small muted" for="speedLimit">Speed</label>
         <select id="speedLimit" class="btn sm" title="Limit the transfer speed so a slow receiver is not overloaded">
           <option value="0">Unlimited</option>
@@ -380,6 +391,8 @@
           <option value="2048">2 MB/s</option>
           <option value="5120">5 MB/s</option>
         </select>
+        <button class="btn sm sq" id="transferPauseAll" type="button" title="Pause every running transfer" aria-label="Pause all" hidden><svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg></button>
+        <button class="btn sm sq" id="transferResumeAll" type="button" title="Resume every paused transfer" aria-label="Resume all" hidden><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg></button>
         <button class="btn sm sq" id="transferClear" type="button" title="Remove the finished transfers" aria-label="Clear finished"><svg class="ic" aria-hidden="true"><use href="#i-eraser"/></svg></button>
         <button class="icon-btn" id="transferToggle" type="button" title="Hide the list" aria-label="Hide the list" aria-expanded="true"><svg class="ic" aria-hidden="true"><use href="#i-chev-down"/></svg></button>
       </header>
@@ -540,10 +553,7 @@
         <button class="icon-btn" id="termFontDown" type="button" title="Smaller text" aria-label="Smaller text"><svg class="ic" aria-hidden="true"><use href="#i-term-font-down"/></svg></button>
         <span class="font-size" id="termFontLabel">13</span>
         <button class="icon-btn" id="termFontUp" type="button" title="Larger text" aria-label="Larger text"><svg class="ic" aria-hidden="true"><use href="#i-term-font-up"/></svg></button>
-        <div class="term-swatches" id="termTheme" role="radiogroup" aria-label="Terminal theme">
-          <button type="button" class="term-swatch dark" role="radio" data-v="black" aria-checked="true" title="Black" aria-label="Black terminal"></button>
-          <button type="button" class="term-swatch light" role="radio" data-v="light" aria-checked="false" title="White" aria-label="White terminal"></button>
-        </div>
+        <button class="icon-btn term-theme" id="termTheme" type="button" title="Terminal theme" aria-label="Terminal theme" aria-pressed="false"><svg class="ic" aria-hidden="true"><use href="#i-contrast"/></svg></button>
         <button class="icon-btn" id="termCustomize" type="button" title="Terminal appearance: colors, font, size, cursor" aria-label="Terminal appearance"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg></button>
         <button class="icon-btn" id="termArabicRows" type="button" title="Arabic text display: show Arabic words in the right order" aria-label="Arabic text display" aria-pressed="false"><span class="ar-glyph" aria-hidden="true">ع</span></button>
         <div class="term-cmdmode" id="termCmdMode" role="radiogroup" aria-label="Command list">
@@ -929,8 +939,12 @@
           </article>
         </section>
         <p class="form-error" id="screenError" role="alert" hidden></p>
-        <div class="screen-foot">
-          <p class="muted small" id="screenStats" role="status" aria-live="off"></p>
+        <div class="screen-foot" role="status" aria-live="off">
+          <span class="foot-item" title="Picture: time the receiver itself took to return the screen picture"><svg class="ic sm" aria-hidden="true"><use href="#i-image"/></svg><b id="lagPic">–</b></span>
+          <span class="foot-item" id="scrTime" title="Last picture update" hidden><svg class="ic sm" aria-hidden="true"><use href="#i-clock"/></svg><b id="scrTimeText"></b></span>
+          <span class="foot-item" id="scrSize" title="Picture size" hidden><svg class="ic sm" aria-hidden="true"><use href="#i-expand"/></svg><b id="scrSizeText"></b></span>
+          <span class="foot-item foot-snr" id="remoteSig" title="Signal meter"><svg class="ic sm" aria-hidden="true"><use href="#i-signal"/></svg><span id="rsigSnrText">SNR 0%</span><span class="rsig-bar"><i id="rsigSnr"></i></span></span>
+          <span class="foot-item muted" id="scrNote" hidden></span>
         </div>
       </div>
       <aside class="channels" id="channelPane" aria-label="Channels">

@@ -681,3 +681,18 @@ func TestListingKeepsSymlinkTarget(t *testing.T) {
 		t.Fatalf("MLSD: %+v", mlsd)
 	}
 }
+
+func TestWrongKindRefusalIsRecognised(t *testing.T) {
+	yes := []string{"FTP DELE failed (550): /a is a directory", "FTP RMD failed (550): Not a directory", "FTP DELE failed (550): not a regular file"}
+	no := []string{"FTP RMD failed (550): Directory not empty", "FTP DELE failed (550): Permission denied", "FTP DELE failed (450): is a directory"}
+	for _, text := range yes {
+		if !isWrongKindRefusal(errors.New(text)) {
+			t.Errorf("%q should be a wrong-kind refusal", text)
+		}
+	}
+	for _, text := range no {
+		if isWrongKindRefusal(errors.New(text)) {
+			t.Errorf("%q must not be treated as a wrong-kind refusal", text)
+		}
+	}
+}

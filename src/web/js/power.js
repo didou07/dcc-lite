@@ -1,6 +1,5 @@
 "use strict";
-async function powerAction(action, doing, confirm = null, report = remoteError) {
-  const id = screenView.profileID;
+async function powerAction(action, doing, confirm = null, report = remoteError, id = screenView.profileID) {
   if (!id) return false;
   if (confirm && !(await ask({ title: confirm.title, message: confirm.message, input: false, ok: confirm.ok, danger: true }))) return false;
   if (confirm && opBusy(id)) return false;
@@ -9,8 +8,11 @@ async function powerAction(action, doing, confirm = null, report = remoteError) 
     const data = await post(profileURL(id, "power"), { action });
     void data;
     toast(doing);
-    if (action === "reload") { loadChannels(true); return true; }
-    window.setTimeout(() => { if (id === screenView.profileID) { screenRestart(); pollCurrent(true); } }, action === "wakeup" || action === "toggle" ? 2500 : 1200);
+    if (action === "reload") { if (id === screenView.profileID) loadChannels(true); return true; }
+    window.setTimeout(() => {
+      if (id === screenView.profileID) { screenRestart(); pollCurrent(true); }
+      else if (typeof loadBrief === "function" && devices.status.get(id)?.state === "online") loadBrief(id);
+    }, action === "wakeup" || action === "toggle" ? 2500 : 1200);
     return true;
   } catch (error) { report(error.message); return false; }
 }
@@ -25,7 +27,7 @@ async function wakeOnLan(id, report = remoteError) {
   } catch (error) { report(error.message); return false; }
 }
 
-const powerView = { gen: 0, busy: false };
+const powerView = { gen: 0, busy: false, id: "" };
 function powerDialogError(message) {
   const node = $("#powerError");
   node.textContent = message || "";
@@ -47,17 +49,22 @@ async function powerRun(task) {
   if (done) $("#powerDialog").close();
 }
 
-function openPowerDialog() {
-  const id = screenView.profileID;
+function openPowerDialog(id = screenView.profileID) {
   if (!id) return;
-  const standby = ch.standby === true;
-  $("#powerState").textContent = standby ? "In standby" : ch.standby === false ? "On" : "";
-  $("#powerState").dataset.state = standby ? "standby" : ch.standby === false ? "on" : "";
+  powerView.id = id;
+  const here = id === screenView.profileID;
+  const known = here ? ch.standby : deviceBrief.get(id)?.data?.signal?.standby;
+  const state = devices.status.get(id)?.state;
+  const offline = !here && !!state && state !== "online" && state !== "checking";
+  const standby = known === true;
+  $("#powerState").textContent = standby ? "In standby" : known === false ? "On" : "";
+  $("#powerState").dataset.state = standby ? "standby" : known === false ? "on" : "";
   powerDialogError("");
 
-  const act = (action, doing, confirm) => powerAction(action, doing, confirm, powerDialogError);
+  const act = (action, doing, confirm) => powerAction(action, doing, confirm, powerDialogError, id);
   const actions = [
-    standby ? { label: "Wake up", icon: "sun", title: "Wake the receiver up", run: () => act("wakeup", "Waking the receiver up…") }
+    known === null || known === undefined ? { label: "Toggle standby", icon: "eye-off", title: "Toggle standby", run: () => act("toggle", "Toggle standby") }
+      : standby ? { label: "Wake up", icon: "sun", title: "Wake the receiver up", run: () => act("wakeup", "Waking the receiver up…") }
       : { label: "Standby", icon: "eye-off", title: "Send the receiver to standby", run: () => act("standby", "Receiver goes to standby") },
     { label: "Restart GUI", icon: "screen", title: "Restart the interface (Enigma2)", run: () => act("restart_gui", "Restarting the interface…", { title: "Restart the interface?", message: "Enigma2 restarts. Recordings in progress may stop.", ok: "Restart GUI" }) },
     { label: "Reboot", icon: "refresh", title: "Reboot the receiver", run: () => act("reboot", "Rebooting the receiver…", { title: "Reboot the receiver?", message: "The receiver restarts.", ok: "Reboot" }) },
@@ -66,16 +73,20 @@ function openPowerDialog() {
   ];
   $("#powerActions").replaceChildren(...actions.map((item) => h("button", {
     type: "button", class: `power-btn${item.danger ? " danger" : ""}`, title: item.title, onClick: () => powerRun(item.run),
+    disabled: offline && item.label !== "Wake on LAN",
   }, icon(item.icon), h("span", { text: item.label }))));
   $("#powerBootCol").hidden = true;
   $("#sleepGroup").hidden = false;
 
-  $("#powerReload").onclick = () => powerRun(() => powerAction("reload", "Channel lists reloaded on the receiver", null, powerDialogError));
-  $("#powerKey").onclick = () => powerRun(async () => { await sendRemoteKey("power", false, $("#remotePower")); return true; });
+  $("#powerReload").onclick = () => powerRun(() => powerAction("reload", "Channel lists reloaded on the receiver", null, powerDialogError, id));
+  $("#powerKey").onclick = () => powerRun(async () => {
+    if (here) { await sendRemoteKey("power", false, $("#remotePower")); return true; }
+    try { await post(profileURL(id, "remote-key"), { key: "power" }); return true; } catch (error) { powerDialogError(error.message); return false; }
+  });
+  for (const button of [$("#powerReload"), $("#powerKey"), $("#sleepSet"), $("#sleepOff"), $("#recNow"), $("#recInfinite")]) button.disabled = offline;
   $("#powerClose").onclick = () => $("#powerDialog").close();
 
-  powerLoadSlots(id);
-  powerLoadSleep(id);
+  if (!offline) { powerLoadSlots(id); powerLoadSleep(id); } else { $("#powerSlots").replaceChildren(); $("#powerSlotsNote").textContent = ""; $("#powerBootCol").hidden = true; }
   openDialog($("#powerDialog"));
   $("#powerActions").querySelector("button")?.focus({ preventScroll: true });
 }
@@ -144,13 +155,13 @@ async function powerLoadSleep(id) {
   $("#sleepState").textContent = "";
   try {
     const state = await api(sleepURL(id));
-    if (gen === powerView.gen && id === screenView.profileID) sleepShow(state);
+    if (gen === powerView.gen && id === powerView.id) sleepShow(state);
   } catch {
     if (gen === powerView.gen) { $("#sleepState").textContent = ""; $("#sleepGroup").hidden = true; }
   }
 }
 async function powerSleep(enabled) {
-  const id = screenView.profileID;
+  const id = powerView.id;
   if (!id) return;
   powerDialogError("");
   for (const button of [$("#sleepSet"), $("#sleepOff")]) button.disabled = true;
@@ -165,7 +176,7 @@ async function powerSleep(enabled) {
   }
 }
 async function powerRecordNow(infinite) {
-  const id = screenView.profileID;
+  const id = powerView.id;
   if (!id) return;
   powerDialogError("");
   for (const button of [$("#recNow"), $("#recInfinite")]) button.disabled = true;

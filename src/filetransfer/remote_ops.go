@@ -56,28 +56,62 @@ func (m *Manager) Rename(ctx context.Context, sessionID, oldPath, newPath string
 	return m.withAdapter(sessionID, func(adapter core.FileTransfer) error { return adapter.Rename(ctx, oldPath, newPath) })
 }
 
-func (m *Manager) Remove(ctx context.Context, sessionID, remotePath string, directory bool) error {
-	return m.withAdapter(sessionID, func(adapter core.FileTransfer) error {
-		if !directory {
-			return adapter.Remove(ctx, remotePath, false)
-		}
-		clean := path.Clean(remotePath)
-		if clean == "/" || clean == "." || clean == "" {
-			return errors.New("refusing to delete the root folder")
-		}
-		budget := maxDirectoryEntries
-		return removeTree(ctx, adapter, clean, 0, &budget)
-	})
-}
-
-func removeTree(ctx context.Context, adapter core.FileTransfer, dir string, depth int, budget *int) error {
-	if depth > maxDirectoryDepth {
-		return errors.New("folder is nested too deeply to delete")
-	}
-	entries, err := adapter.List(ctx, dir)
+// withWorker runs a long operation on its own connection when the receiver allows one, so browsing
+// the same session is not blocked until it finishes.
+func (m *Manager) withWorker(ctx context.Context, sessionID string, fn func(core.FileTransfer) error) error {
+	session, err := m.get(sessionID)
 	if err != nil {
 		return err
 	}
+	adapter, release, err := m.transferAdapter(ctx, session)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return fn(adapter)
+}
+
+func (m *Manager) Remove(ctx context.Context, sessionID, remotePath string, directory bool) error {
+	if !directory {
+		return m.withAdapter(sessionID, func(adapter core.FileTransfer) error {
+			return adapter.Remove(ctx, remotePath, false)
+		})
+	}
+	clean := path.Clean(remotePath)
+	if clean == "/" || clean == "." || clean == "" {
+		return errors.New("refusing to delete the root folder")
+	}
+	return m.withWorker(ctx, sessionID, func(adapter core.FileTransfer) error {
+		budget := maxDirectoryEntries
+		return removeTree(ctx, adapter, clean, 0, &budget, nil)
+	})
+}
+
+// listForDelete lists a folder with hidden files when the adapter can, because a folder that still
+// holds an unlisted item cannot be removed.
+func listForDelete(ctx context.Context, adapter core.FileTransfer, dir string) ([]core.FileEntry, error) {
+	if all, ok := adapter.(interface {
+		ListAll(context.Context, string) ([]core.FileEntry, error)
+	}); ok {
+		return all.ListAll(ctx, dir)
+	}
+	return adapter.List(ctx, dir)
+}
+
+func removeTree(ctx context.Context, adapter core.FileTransfer, dir string, depth int, budget *int, onItem func()) error {
+	if onItem == nil {
+		onItem = func() {}
+	}
+	if depth > maxDirectoryDepth {
+		return errors.New("folder is nested too deeply to delete")
+	}
+	entries, err := listForDelete(ctx, adapter, dir)
+	if err != nil {
+		return err
+	}
+	// One item that cannot be deleted must not stop the rest: everything that can go, goes, and the
+	// user is told exactly which items stayed.
+	var failures []string
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -91,16 +125,48 @@ func removeTree(ctx context.Context, adapter core.FileTransfer, dir string, dept
 		child := path.Join(dir, entry.Name)
 		isLink := strings.HasPrefix(entry.Mode, "l")
 		if entry.IsDir && !isLink {
-			if err := removeTree(ctx, adapter, child, depth+1, budget); err != nil {
-				return err
+			if err := removeTree(ctx, adapter, child, depth+1, budget, onItem); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				failures = append(failures, err.Error())
 			}
 			continue
 		}
 		if err := adapter.Remove(ctx, child, false); err != nil {
-			return fmt.Errorf("%s: %w", child, err)
+			if isLink {
+				// A link to a folder is removed like a folder entry on some servers.
+				if retry := adapter.Remove(ctx, child, true); retry == nil {
+					onItem()
+					continue
+				}
+			}
+			failures = append(failures, fmt.Sprintf("%s: %v", child, err))
+		} else {
+			onItem()
 		}
 	}
-	return adapter.Remove(ctx, dir, true)
+	if len(failures) > 0 {
+		shown := failures
+		if len(shown) > 3 {
+			shown = append(append([]string{}, failures[:3]...), fmt.Sprintf("and %d more", len(failures)-3))
+		}
+		return fmt.Errorf("could not delete everything in %s (%d item(s) left): %s", dir, len(failures), strings.Join(shown, "; "))
+	}
+	if err := adapter.Remove(ctx, dir, true); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not empty") {
+			// Something the listing did not show is still inside; look once more and clear it.
+			if left, listErr := listForDelete(ctx, adapter, dir); listErr == nil && len(left) > 0 && depth < maxDirectoryDepth {
+				if again := removeTree(ctx, adapter, dir, depth+1, budget, onItem); again == nil {
+					return nil
+				}
+			}
+			return fmt.Errorf("%s still has items the receiver does not list (hidden or protected): %w", dir, err)
+		}
+		return err
+	}
+	onItem()
+	return nil
 }
 
 func (m *Manager) Chmod(ctx context.Context, sessionID, remotePath string, mode uint32) error {
@@ -117,7 +183,7 @@ func (m *Manager) Copy(ctx context.Context, sessionID, srcPath, dstPath string, 
 	if dstPath == srcPath || strings.HasPrefix(dstPath, strings.TrimSuffix(srcPath, "/")+"/") {
 		return errors.New("cannot copy a folder into itself")
 	}
-	return m.withAdapter(sessionID, func(adapter core.FileTransfer) error {
+	return m.withWorker(ctx, sessionID, func(adapter core.FileTransfer) error {
 		entries, err := adapter.List(ctx, path.Dir(srcPath))
 		if err != nil {
 			return fmt.Errorf("look up source: %w", err)

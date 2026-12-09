@@ -130,8 +130,10 @@ async function liveOsdStep(gen) {
   const quiet = !liveOsd.shown && performance.now() > liveOsd.burstUntil;
   const want = quiet ? 640 : (vw > 1280 ? 1920 : 1280);
   const params = new URLSearchParams({ mode: "osd", width: String(want) });
+  const fetched = performance.now();
   const response = await fetchChecked(profileURL(id, `screen?${params}`), { cache: "no-store" });
   const blob = await response.blob();
+  liveOsd.lastMs = performance.now() - fetched;
   if (id !== screenView.profileID || stale()) return;
   const key = `${await liveOsdDigest(blob)}:${vw}x${vh}`;
   if (quiet ? key === liveOsd.probeKey : key === liveOsd.hash) return; // nothing changed
@@ -201,7 +203,8 @@ async function liveOsdLoop(gen) {
     if (sig !== liveOsd.sig) { liveOsd.sig = sig; liveOsd.sigAt = performance.now(); liveOsdClear(); }
     if (performance.now() - liveOsd.sigAt < 900) { await liveOsdSleep(150); continue; } // let the new picture settle
     const began = performance.now();
-    if (began - liveOsd.last < 350) { await liveOsdSleep(350 - (began - liveOsd.last)); continue; }
+    const floor = 350;
+    if (began - liveOsd.last < floor) { await liveOsdSleep(floor - (began - liveOsd.last)); continue; }
     liveOsd.last = began;
     let delay = 450;
     try {
@@ -215,7 +218,7 @@ async function liveOsdLoop(gen) {
       if (error.auth || error.fatal || liveOsd.failures >= 6) { liveOsdBlock("failed"); continue; }
       delay = Math.min(15000, 1500 * 2 ** Math.min(liveOsd.failures, 4));
     }
-    await liveOsdSleep(Math.max(150, delay - (performance.now() - began)));
+    await liveOsdSleep(Math.max(150, Math.max(delay, (liveOsd.lastMs || 0) * 1.5) - (performance.now() - began)));
   }
 }
 

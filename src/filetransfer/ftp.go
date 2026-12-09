@@ -20,12 +20,18 @@ import (
 
 const (
 	ftpControlTimeout = 15 * time.Second
-	ftpDataTimeout    = 10 * time.Minute
-	ftpNoopTimeout    = 8 * time.Second
-	maxFTPReplyBytes  = 64 << 10
-	maxFTPReplyLines  = 256
-	maxFTPListingSize = 32 << 20
+	// After the data connection closes the server may still be flushing a big file to a slow
+	// USB disk before it sends the 226 reply.
+	ftpFinalReplyTimeout = 3 * time.Minute
+	ftpListIdleTimeout   = 45 * time.Second
+	ftpNoopTimeout       = 8 * time.Second
+	maxFTPReplyBytes     = 64 << 10
+	maxFTPReplyLines     = 256
+	maxFTPListingSize    = 32 << 20
 )
+
+// A transfer fails only after this long with no bytes moving. A variable so tests can shorten it.
+var ftpIdleTimeout = 90 * time.Second
 
 type FTPOptions struct {
 	Host     string
@@ -40,6 +46,10 @@ type FTPClient struct {
 	host    string
 	mu      sync.Mutex
 	closed  bool
+
+	features map[string]bool // upper-case FEAT keywords; nil when the server has no FEAT
+	noListA  bool            // LIST -a (hidden files too) is known not to work on this server
+	noMLSD   bool            // MLSD is known to be unavailable, so listings go straight to LIST
 }
 
 func OpenFTP(ctx context.Context, options FTPOptions) (*FTPClient, error) {
@@ -86,6 +96,9 @@ func OpenFTP(ctx context.Context, options FTPOptions) (*FTPClient, error) {
 			err = fmt.Errorf("FTP server refused binary mode (%d)", code)
 		}
 	}
+	if err == nil {
+		err = client.negotiateFeatures()
+	}
 	if err != nil {
 		_ = conn.Close()
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -116,6 +129,84 @@ func defaultFTPUsername(username string) string {
 	return strings.TrimSpace(username)
 }
 
+// negotiateFeatures asks what the server supports and switches it to UTF-8 so Arabic and other
+// non-ASCII names survive. Servers without FEAT, and servers that refuse OPTS, are fine.
+func (c *FTPClient) negotiateFeatures() error {
+	code, reply, err := c.command("FEAT", "")
+	if err != nil {
+		return err
+	}
+	if code != 211 {
+		return nil
+	}
+	c.features = parseFEAT(reply)
+	if c.features["UTF8"] {
+		if _, _, err := c.command("OPTS", "UTF8 ON"); err != nil {
+			return err
+		}
+	}
+	if !c.features["MLST"] {
+		c.noMLSD = true
+	}
+	return nil
+}
+
+// parseFEAT reads the keywords out of a 211 multi-line FEAT reply.
+func parseFEAT(reply string) map[string]bool {
+	features := make(map[string]bool)
+	lines := strings.Split(strings.ReplaceAll(reply, "\r", ""), "\n")
+	for i, line := range lines {
+		if i == 0 || i == len(lines)-1 { // "211-Features:" and "211 End"
+			continue
+		}
+		word, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if word != "" {
+			features[strings.ToUpper(word)] = true
+		}
+	}
+	return features
+}
+
+// Supports reports whether the server advertised a FEAT keyword such as "MFMT" or "REST".
+func (c *FTPClient) Supports(feature string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.features[strings.ToUpper(feature)]
+}
+
+// ListAll lists a folder including hidden files (LIST -a first); used before deleting a folder.
+func (c *FTPClient) ListAll(ctx context.Context, remotePath string) ([]core.FileEntry, error) {
+	if err := validateRemotePath(remotePath); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	skip := c.noListA
+	c.mu.Unlock()
+	if !skip {
+		stop := c.beginContext(ctx, 30*time.Second)
+		c.mu.Lock()
+		argument := "-a"
+		if remotePath != "" && remotePath != "." {
+			argument = "-a " + remotePath
+		}
+		data, err := c.dataCommand(ctx, "LIST", argument)
+		var entries []core.FileEntry
+		if err == nil {
+			entries, err = c.checkEmptyListingLocked(remotePath, parseFTPList(data, remotePath))
+		}
+		c.mu.Unlock()
+		stop()
+		_ = c.control.SetDeadline(time.Time{})
+		if err == nil {
+			return entries, nil
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+	}
+	return c.List(ctx, remotePath)
+}
+
 func (c *FTPClient) List(ctx context.Context, remotePath string) ([]core.FileEntry, error) {
 	if err := validateRemotePath(remotePath); err != nil {
 		return nil, err
@@ -124,16 +215,34 @@ func (c *FTPClient) List(ctx context.Context, remotePath string) ([]core.FileEnt
 	defer func() { stop(); _ = c.control.SetDeadline(time.Time{}) }()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	data, err := c.dataCommand(ctx, "MLSD", remotePath)
-	if err == nil {
-		entries := parseMLSD(data, remotePath)
-		return c.checkEmptyListingLocked(remotePath, entries)
+	var data []byte
+	var err error
+	if !c.noMLSD {
+		data, err = c.dataCommand(ctx, "MLSD", remotePath)
+		if err == nil {
+			entries := parseMLSD(data, remotePath)
+			return c.checkEmptyListingLocked(remotePath, entries)
+		}
+		if isFTPListRejected(err) {
+			return nil, fmt.Errorf("%w: %s", ErrPathNotFound, remotePath)
+		}
+		if !isUnsupportedFTPCommand(err) {
+			return nil, err
+		}
+		c.noMLSD = true // do not ask this server again on every folder
 	}
-	if isFTPListRejected(err) {
-		return nil, fmt.Errorf("%w: %s", ErrPathNotFound, remotePath)
-	}
-	if !isUnsupportedFTPCommand(err) {
-		return nil, err
+	// Plain LIST hides files whose names start with a dot on many receivers, which makes a folder
+	// look empty when it is not. LIST -a shows them; servers that do not understand it get plain LIST.
+	if !c.noListA {
+		argument := "-a"
+		if remotePath != "" && remotePath != "." {
+			argument = "-a " + remotePath
+		}
+		if all, allErr := c.dataCommand(ctx, "LIST", argument); allErr == nil {
+			return c.checkEmptyListingLocked(remotePath, parseFTPList(all, remotePath))
+		} else if ctx.Err() != nil {
+			return nil, allErr
+		}
 	}
 	data, err = c.dataCommand(ctx, "LIST", remotePath)
 	if err != nil {
@@ -142,6 +251,7 @@ func (c *FTPClient) List(ctx context.Context, remotePath string) ([]core.FileEnt
 		}
 		return nil, err
 	}
+	c.noListA = true
 	return c.checkEmptyListingLocked(remotePath, parseFTPList(data, remotePath))
 }
 
@@ -218,7 +328,7 @@ func (c *FTPClient) Upload(ctx context.Context, localPath, remotePath string, pr
 	if err != nil || !info.Mode().IsRegular() {
 		return errors.New("upload source must be a regular file")
 	}
-	stop := c.beginContext(ctx, ftpDataTimeout)
+	stop := c.beginContext(ctx, ftpControlTimeout)
 	defer func() { stop(); _ = c.control.SetDeadline(time.Time{}) }()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -243,7 +353,7 @@ func (c *FTPClient) Download(ctx context.Context, remotePath, localPath string, 
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	stop := c.beginContext(ctx, ftpDataTimeout)
+	stop := c.beginContext(ctx, ftpControlTimeout)
 	defer func() { stop(); _ = c.control.SetDeadline(time.Time{}) }()
 	c.mu.Lock()
 	err = c.transfer(ctx, "RETR", remotePath, nil, tmp, -1, progress)
@@ -277,7 +387,7 @@ func (c *FTPClient) DownloadPartial(ctx context.Context, remotePath, partialPath
 		return fmt.Errorf("create partial download: %w", err)
 	}
 	defer file.Close()
-	stop := c.beginContext(ctx, ftpDataTimeout)
+	stop := c.beginContext(ctx, ftpControlTimeout)
 	defer func() { stop(); _ = c.control.SetDeadline(time.Time{}) }()
 	c.mu.Lock()
 	err = c.transferAtOffset(ctx, "RETR", remotePath, nil, file, -1, 0, progress)
@@ -313,7 +423,7 @@ func (c *FTPClient) ResumeDownload(ctx context.Context, remotePath, partialPath 
 		return errors.New("partial download is not a regular file")
 	}
 	offset := info.Size()
-	stop := c.beginContext(ctx, ftpDataTimeout)
+	stop := c.beginContext(ctx, ftpControlTimeout)
 	defer func() { stop(); _ = c.control.SetDeadline(time.Time{}) }()
 	c.mu.Lock()
 	total, sizeErr := c.remoteSizeLocked(remotePath)
@@ -354,7 +464,7 @@ func (c *FTPClient) ResumeUpload(ctx context.Context, localPath, remotePath stri
 	if err != nil || !info.Mode().IsRegular() {
 		return errors.New("upload source must be a regular file")
 	}
-	stop := c.beginContext(ctx, ftpDataTimeout)
+	stop := c.beginContext(ctx, ftpControlTimeout)
 	defer func() { stop(); _ = c.control.SetDeadline(time.Time{}) }()
 	c.mu.Lock()
 	offset, sizeErr := c.remoteSizeLocked(remotePath)
@@ -404,7 +514,7 @@ func isFTPPathNotFound(err error) bool {
 		return false
 	}
 	message := strings.ToLower(reply.message)
-	for _, phrase := range []string{"not found", "no such file", "no such directory", "does not exist", "cannot find", "can't find"} {
+	for _, phrase := range []string{"not found", "no such file", "no such directory", "does not exist", "cannot find", "can't find", "could not get file size", "can't check for file existence", "can't stat", "file unavailable"} {
 		if strings.Contains(message, phrase) {
 			return true
 		}
@@ -460,29 +570,59 @@ func (c *FTPClient) Rename(ctx context.Context, oldPath, newPath string) error {
 	defer func() { stop(); _ = c.control.SetDeadline(time.Time{}) }()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	code, _, err := c.command("RNFR", oldPath)
+	code, message, err := c.command("RNFR", oldPath)
 	if err != nil {
 		return err
 	}
 	if code != 350 {
-		return fmt.Errorf("FTP rename source rejected (%d)", code)
+		return fmt.Errorf("FTP rename source rejected (%d)%s", code, replySuffix(message))
 	}
-	code, _, err = c.command("RNTO", newPath)
+	code, message, err = c.command("RNTO", newPath)
 	if err != nil {
 		return err
 	}
 	if code != 250 {
-		return fmt.Errorf("FTP rename destination rejected (%d)", code)
+		return fmt.Errorf("FTP rename destination rejected (%d)%s", code, replySuffix(message))
 	}
 	return nil
 }
 
+// Remove deletes a file or an empty folder, trying the other command if the kind was misjudged.
 func (c *FTPClient) Remove(ctx context.Context, remotePath string, directory bool) error {
-	command := "DELE"
+	first, second := "DELE", "RMD"
 	if directory {
-		command = "RMD"
+		first, second = second, first
 	}
-	return c.simplePathCommand(ctx, command, remotePath, 250, 257)
+	err := c.simplePathCommand(ctx, first, remotePath, 250, 257)
+	if err == nil || !isWrongKindRefusal(err) {
+		return err
+	}
+	if retry := c.simplePathCommand(ctx, second, remotePath, 250, 257); retry == nil {
+		return nil
+	}
+	return err
+}
+
+// isWrongKindRefusal reports a 550 that means "this is a folder" or "this is a file", not that
+// the delete is forbidden.
+func isWrongKindRefusal(err error) bool {
+	text := strings.ToLower(err.Error())
+	if !strings.Contains(text, "(550)") || strings.Contains(text, "not empty") {
+		return false
+	}
+	for _, phrase := range []string{"is a directory", "not a directory", "is a file", "not a file", "not a regular file", "use rmd", "use dele"} {
+		if strings.Contains(text, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func replySuffix(message string) string {
+	if message = strings.TrimSpace(message); message != "" {
+		return ": " + message
+	}
+	return ""
 }
 
 func (c *FTPClient) Chmod(ctx context.Context, remotePath string, mode uint32) error {
@@ -496,12 +636,15 @@ func (c *FTPClient) Chmod(ctx context.Context, remotePath string, mode uint32) e
 	defer func() { stop(); _ = c.control.SetDeadline(time.Time{}) }()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	code, _, err := c.command("SITE", fmt.Sprintf("CHMOD %04o %s", mode, remotePath))
+	code, message, err := c.command("SITE", fmt.Sprintf("CHMOD %04o %s", mode, remotePath))
 	if err != nil {
 		return err
 	}
 	if code != 200 && code != 250 {
-		return fmt.Errorf("FTP server does not support CHMOD (%d)", code)
+		if code == 500 || code == 502 || code == 504 {
+			return fmt.Errorf("FTP server does not support CHMOD (%d)", code)
+		}
+		return fmt.Errorf("FTP CHMOD rejected (%d)%s", code, replySuffix(message))
 	}
 	return nil
 }
@@ -559,10 +702,13 @@ func (c *FTPClient) transfer(ctx context.Context, command, remotePath string, so
 }
 
 func (c *FTPClient) transferAtOffset(ctx context.Context, command, remotePath string, source io.Reader, destination io.Writer, total, offset int64, progress func(core.TransferProgress)) error {
-	dataConn, err := c.openPassive(ctx)
+	c.arm(ctx, ftpControlTimeout)
+	rawConn, err := c.openPassive(ctx)
 	if err != nil {
 		return err
 	}
+	dataConn := net.Conn(rawConn)
+	c.arm(ctx, ftpControlTimeout)
 	if offset > 0 {
 		code, _, restErr := c.command("REST", strconv.FormatInt(offset, 10))
 		if restErr != nil || code != 350 {
@@ -582,7 +728,9 @@ func (c *FTPClient) transferAtOffset(ctx context.Context, command, remotePath st
 		_ = dataConn.Close()
 		return fmt.Errorf("FTP %s rejected (%d)", command, code)
 	}
-	stopData := setConnContext(dataConn, ctx, ftpDataTimeout)
+	c.arm(ctx, 0) // the control connection is idle while the data flows
+	dataConn, stopWrap := wrapDataConn(rawConn, ctx, ftpIdleTimeout)
+	stopData := func() bool { return stopWrap() }
 	var copied int64
 	var copyErr error
 	if source != nil {
@@ -600,6 +748,7 @@ func (c *FTPClient) transferAtOffset(ctx context.Context, command, remotePath st
 		c.drainTransferReplies()
 		return fmt.Errorf("close FTP data connection: %w", closeErr)
 	}
+	c.arm(ctx, ftpFinalReplyTimeout)
 	code, _, err = c.readReply()
 	if err != nil {
 		return err
@@ -609,6 +758,13 @@ func (c *FTPClient) transferAtOffset(ctx context.Context, command, remotePath st
 	}
 	if total >= 0 && offset+copied != total {
 		return fmt.Errorf("FTP transfer length mismatch: received %d of %d bytes", offset+copied, total)
+	}
+	if command == "STOR" && total >= 0 {
+		// Ask the server what it really stored. A server without SIZE simply cannot be checked.
+		c.arm(ctx, ftpControlTimeout)
+		if stored, sizeErr := c.remoteSizeLocked(remotePath); sizeErr == nil && stored != total {
+			return fmt.Errorf("FTP upload verification failed: the receiver holds %d of %d bytes", stored, total)
+		}
 	}
 	if progress != nil {
 		progress(core.TransferProgress{BytesDone: offset + copied, BytesTotal: total, Fraction: fraction(offset+copied, total)})
@@ -674,10 +830,12 @@ func fraction(done, total int64) float64 {
 }
 
 func (c *FTPClient) dataCommand(ctx context.Context, command, remotePath string) ([]byte, error) {
-	dataConn, err := c.openPassive(ctx)
+	c.arm(ctx, ftpControlTimeout)
+	rawConn, err := c.openPassive(ctx)
 	if err != nil {
 		return nil, err
 	}
+	dataConn := net.Conn(rawConn)
 	argument := ""
 	if remotePath != "" && remotePath != "." {
 		argument = remotePath
@@ -691,11 +849,13 @@ func (c *FTPClient) dataCommand(ctx context.Context, command, remotePath string)
 		_ = dataConn.Close()
 		return nil, fmt.Errorf("FTP %s rejected (%d)", command, code)
 	}
-	stopData := setConnContext(dataConn, ctx, ftpDataTimeout)
+	c.arm(ctx, 0)
+	dataConn, stopWrap := wrapDataConn(rawConn, ctx, ftpListIdleTimeout)
 	data, readErr := readBounded(dataConn, maxFTPListingSize)
 	closeErr := dataConn.Close()
-	stopData()
+	stopWrap()
 
+	c.arm(ctx, ftpControlTimeout)
 	code, _, replyErr := c.readReply()
 	if replyErr != nil {
 		return nil, errors.Join(readErr, closeErr, replyErr)
@@ -902,20 +1062,69 @@ func (c *FTPClient) failControl(err error) error {
 }
 
 func (c *FTPClient) beginContext(ctx context.Context, d time.Duration) func() bool {
-	deadline := time.Now().Add(d)
-	if value, ok := ctx.Deadline(); ok && value.Before(deadline) {
+	c.arm(ctx, d)
+	return context.AfterFunc(ctx, func() { _ = c.control.SetDeadline(time.Now()) })
+}
+
+// arm gives the control connection a fresh deadline of d, never later than the context's own.
+func (c *FTPClient) arm(ctx context.Context, d time.Duration) {
+	var deadline time.Time
+	if d > 0 {
+		deadline = time.Now().Add(d)
+	}
+	if value, ok := ctx.Deadline(); ok && (deadline.IsZero() || value.Before(deadline)) {
 		deadline = value
 	}
 	_ = c.control.SetDeadline(deadline)
-	return context.AfterFunc(ctx, func() { _ = c.control.SetDeadline(time.Now()) })
+	if ctx.Err() != nil { // cancelled while we were arming: do not overwrite the cancel
+		_ = c.control.SetDeadline(time.Now())
+	}
 }
-func setConnContext(conn net.Conn, ctx context.Context, d time.Duration) func() bool {
-	deadline := time.Now().Add(d)
-	if value, ok := ctx.Deadline(); ok && value.Before(deadline) {
+
+// idleConn expires only when no byte moves for `idle`, however long the transfer lasts.
+type idleConn struct {
+	net.Conn
+	ctx  context.Context
+	idle time.Duration
+}
+
+func (c *idleConn) next() time.Time {
+	deadline := time.Now().Add(c.idle)
+	if value, ok := c.ctx.Deadline(); ok && value.Before(deadline) {
 		deadline = value
 	}
-	_ = conn.SetDeadline(deadline)
-	return context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	return deadline
+}
+
+func (c *idleConn) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	_ = c.Conn.SetReadDeadline(c.next())
+	if err := c.ctx.Err(); err != nil {
+		_ = c.Conn.SetReadDeadline(time.Now())
+		return 0, err
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *idleConn) Write(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	_ = c.Conn.SetWriteDeadline(c.next())
+	if err := c.ctx.Err(); err != nil {
+		_ = c.Conn.SetWriteDeadline(time.Now())
+		return 0, err
+	}
+	return c.Conn.Write(p)
+}
+
+// wrapDataConn applies the inactivity timeout to a data connection and aborts it on cancel.
+func wrapDataConn(conn net.Conn, ctx context.Context, idle time.Duration) (net.Conn, func() bool) {
+	wrapped := &idleConn{Conn: conn, ctx: ctx, idle: idle}
+	_ = conn.SetDeadline(wrapped.next())
+	return wrapped, context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 }
 
 func (c *FTPClient) IsClosed() bool {
@@ -1009,16 +1218,90 @@ func parseMLSD(data []byte, directory string) []core.FileEntry {
 	return entries
 }
 
+// splitFields takes the first n whitespace separated fields of a line and returns the rest of
+// the line untouched, so a name such as "My  show.ts" keeps both spaces.
+func splitFields(line string, n int) ([]string, string, bool) {
+	fields := make([]string, 0, n)
+	i := 0
+	for len(fields) < n {
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i >= len(line) {
+			return nil, "", false
+		}
+		start := i
+		for i < len(line) && line[i] != ' ' && line[i] != '\t' {
+			i++
+		}
+		fields = append(fields, line[start:i])
+	}
+	if i < len(line) {
+		i++ // the single separator before the name
+	}
+	rest := line[i:]
+	return fields, rest, rest != ""
+}
+
+func isDOSDate(value string) bool {
+	if len(value) != 8 && len(value) != 10 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] == '-' {
+			if i != 2 && i != 5 {
+				return false
+			}
+		} else if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseDOSListLine reads the Windows/IIS style "01-02-24  03:04PM  <DIR>  name" listing.
+func parseDOSListLine(line, directory string) (core.FileEntry, bool) {
+	fields, name, ok := splitFields(line, 3)
+	if !ok || !isDOSDate(fields[0]) {
+		return core.FileEntry{}, false
+	}
+	name = strings.TrimLeft(name, " ")
+	if name == "" || name == "." || name == ".." || invalidFTPArgument(name) {
+		return core.FileEntry{}, false
+	}
+	entry := core.FileEntry{Name: name, Path: path.Join(directory, name)}
+	if strings.EqualFold(fields[2], "<DIR>") {
+		entry.IsDir = true
+	} else {
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil {
+			return core.FileEntry{}, false
+		}
+		entry.Size = size
+	}
+	for _, layout := range []string{"01-02-06 03:04PM", "01-02-2006 03:04PM", "01-02-06 15:04", "01-02-2006 15:04"} {
+		if parsed, err := time.Parse(layout, fields[0]+" "+fields[1]); err == nil {
+			entry.ModifiedAt = parsed.UTC()
+			break
+		}
+	}
+	return entry, true
+}
+
 func parseFTPList(data []byte, directory string) []core.FileEntry {
 	var entries []core.FileEntry
 	now := time.Now().UTC()
 	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 9 || len(fields[0]) < 10 {
+		line = strings.TrimRight(line, "\r")
+		if entry, ok := parseDOSListLine(line, directory); ok {
+			entries = append(entries, entry)
+			continue
+		}
+		fields, name, ok := splitFields(line, 8)
+		if !ok || len(fields[0]) < 10 {
 			continue
 		}
 		mode := fields[0]
-		name := strings.Join(fields[8:], " ")
 		linkTarget := ""
 		if strings.HasPrefix(mode, "l") {
 			if target := strings.Index(name, " -> "); target >= 0 {

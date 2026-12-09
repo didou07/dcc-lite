@@ -56,7 +56,8 @@ type Manager struct {
 	mu               sync.Mutex
 	sessions         map[string]*managedSession
 	tasks            map[string]*taskEntry
-	queue            chan struct{}
+	slots            *slotLimiter
+	nextRank         int64 // queue order of transfers; guarded by mu
 	opening          int
 	openingByProfile map[string]int
 	closed           bool
@@ -70,7 +71,7 @@ type Manager struct {
 
 func NewManager() *Manager {
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
-	m := &Manager{sessions: make(map[string]*managedSession), tasks: make(map[string]*taskEntry), queue: make(chan struct{}, 2), openingByProfile: make(map[string]int), stop: make(chan struct{}), reaperDone: make(chan struct{}), shutdownCtx: shutdownCtx, shutdownCancel: shutdownCancel}
+	m := &Manager{sessions: make(map[string]*managedSession), tasks: make(map[string]*taskEntry), slots: newSlotLimiter(defaultParallelTransfers), openingByProfile: make(map[string]int), stop: make(chan struct{}), reaperDone: make(chan struct{}), shutdownCtx: shutdownCtx, shutdownCancel: shutdownCancel}
 	go m.reapIdleLoop()
 	return m
 }
@@ -179,6 +180,14 @@ func (m *Manager) Open(ctx context.Context, profile config.Profile, protocol str
 	flog.Info("file session opened", "device", profile.Name, "host", profile.Host, "port", port, "session", id)
 	return info, nil
 }
+
+// SetMaxParallel sets how many transfers run at once (1 to 6) and returns the value in effect.
+func (m *Manager) SetMaxParallel(n int) int {
+	m.slots.setLimit(n)
+	return m.slots.getLimit()
+}
+
+func (m *Manager) MaxParallel() int { return m.slots.getLimit() }
 
 func normalizeProtocol(value string) string {
 	if value == "" {

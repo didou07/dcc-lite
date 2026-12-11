@@ -145,7 +145,7 @@ func xmlClean(body []byte) []byte {
 		}
 		return r
 	}, body)
-	return []byte(strings.ToValidUTF8(string(out), "?"))
+	return bytes.ToValidUTF8(out, []byte("?"))
 }
 
 func (d deviceWeb) legacyXML(ctx context.Context, pathAndQuery string, limit int64, v any) error {
@@ -210,12 +210,62 @@ const (
 	legacyMaxLists  = 256
 )
 
+// legacyServicesAtOnce asks for every bouquet in one request (/web/getallservices, a recursive
+// list in the Dreambox web interface) instead of one request per bouquet. It cannot leave the
+// "Last Scanned" bouquet out, so it is only used when that bouquet is wanted.
+func legacyServicesAtOnce(ctx context.Context, d deviceWeb, root string) ([]byte, error) {
+	var list struct {
+		Bouquets []struct {
+			Ref      string `xml:"e2servicereference"`
+			Name     string `xml:"e2servicename"`
+			Services []xSvc `xml:"e2servicelist>e2service"`
+		} `xml:"e2bouquet"`
+	}
+	if err := d.legacyXML(ctx, "/web/getallservices?sRef="+url.QueryEscape(root), maxChannelListBytes, &list); err != nil {
+		return nil, err
+	}
+	bouquets := make([]xBouquet, 0, len(list.Bouquets))
+	for _, b := range list.Bouquets {
+		if strings.TrimSpace(b.Ref) != "" {
+			bouquets = append(bouquets, xBouquet{Ref: b.Ref, Name: b.Name, Services: b.Services})
+		}
+	}
+	if len(bouquets) == 0 {
+		return nil, &legacyBadReply{"the receiver listed no bouquets at once"}
+	}
+	return legacyServiceJSON(bouquets)
+}
+
 func legacyServices(ctx context.Context, d deviceWeb, q url.Values) ([]byte, error) {
 	radio := q.Get("type") == "radio"
+	if q.Get("nolastscanned") != "1" && legacyRecall(d.base, "services-at-once") != "no" {
+		root := legacyTVRoot
+		if radio {
+			root = legacyRadioRoot
+		}
+		out, err := legacyServicesAtOnce(ctx, d, root)
+		if err == nil {
+			return out, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var bad *legacyBadReply
+		if errors.As(err, &bad) {
+			legacyRemember(d.base, "services-at-once", "no") // an older web interface: ask bouquet by bouquet
+		}
+	}
 	var bouquets []xBouquet
 	roots := []string{legacyTVRoot, ""}
+	memo := "services-tv"
 	if radio {
 		roots = []string{legacyRadioRoot, ""}
+		memo = "services-radio"
+	}
+	// A receiver that only answers the plain bouquet list is asked for it first next time,
+	// instead of failing one request on every reload.
+	if legacyRecall(d.base, memo) == "plain" {
+		roots = []string{""}
 	}
 	var heads []xSvc
 	for _, root := range roots {
@@ -235,21 +285,30 @@ func legacyServices(ctx context.Context, d deviceWeb, q url.Values) ([]byte, err
 		}
 		if len(list.Services) > 0 {
 			heads = list.Services
+			if root == "" && len(roots) > 1 {
+				legacyRemember(d.base, memo, "plain")
+			}
 			break
 		}
 	}
 	if len(heads) == 0 {
+		legacyForget(d.base, memo)
 		return nil, &legacyBadReply{"the receiver listed no bouquets"}
 	}
 	if len(heads) > legacyMaxLists {
 		devLog.Warn("DreamOS bouquet list cut", "base", d.base, "bouquets", len(heads), "kept", legacyMaxLists)
 		heads = heads[:legacyMaxLists]
 	}
+	skipScanned := q.Get("nolastscanned") == "1"
 	for _, h := range heads {
 		ref := strings.TrimSpace(h.Ref)
-		if ref == "" {
+		if ref == "" || (skipScanned && strings.Contains(ref, "LastScanned")) {
 			continue
 		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		waitKeyQuiet(ctx, d.base) // one small request per bouquet: let a remote key go first
 		var list struct {
 			Services []xSvc `xml:"e2service"`
 		}
@@ -262,6 +321,11 @@ func legacyServices(ctx context.Context, d deviceWeb, q url.Values) ([]byte, err
 		}
 		bouquets = append(bouquets, xBouquet{Ref: ref, Name: h.Name, Services: list.Services})
 	}
+	return legacyServiceJSON(bouquets)
+}
+
+// legacyServiceJSON turns bouquets read from the receiver into the OpenWebif getallservices shape.
+func legacyServiceJSON(bouquets []xBouquet) ([]byte, error) {
 	type sub struct {
 		Ref  string `json:"servicereference"`
 		Name string `json:"servicename"`
@@ -361,9 +425,16 @@ func legacyCurrent(ctx context.Context, d deviceWeb, _ url.Values) ([]byte, erro
 		} `xml:"e2service"`
 		Events []xEvent `xml:"e2eventlist>e2event"`
 	}
-	if err := d.legacyXML(ctx, "/web/getcurrent", 1<<20, &cur); err != nil {
+	// This is polled every few seconds. A receiver that has no /web/getcurrent is remembered, so
+	// the poll goes straight to /web/about instead of failing one request before every success.
+	aboutOnly := legacyRecall(d.base, "current") == "/web/about"
+	var err error
+	if !aboutOnly {
+		err = d.legacyXML(ctx, "/web/getcurrent", 1<<20, &cur)
+	}
+	if aboutOnly || err != nil {
 		var bad *legacyBadReply
-		if !errors.As(err, &bad) {
+		if err != nil && !errors.As(err, &bad) {
 			return nil, err
 		}
 		var about struct {
@@ -384,9 +455,20 @@ func legacyCurrent(ctx context.Context, d deviceWeb, _ url.Values) ([]byte, erro
 				Sid      string `xml:"e2sid"`
 			} `xml:"e2about>e2service"`
 		}
-		if aerr := d.legacyXML(ctx, "/web/about", 1<<20, &about); aerr != nil || (strings.TrimSpace(about.Service.Ref) == "" && strings.TrimSpace(about.Service.Name) == "") {
+		aerr := d.legacyXML(ctx, "/web/about", 1<<20, &about)
+		if aerr != nil || (strings.TrimSpace(about.Service.Ref) == "" && strings.TrimSpace(about.Service.Name) == "") {
+			if aboutOnly {
+				legacyForget(d.base, "current") // try /web/getcurrent again next time
+			}
+			if err == nil {
+				err = aerr
+			}
+			if err == nil {
+				err = &legacyBadReply{"the receiver described no current channel"}
+			}
 			return nil, err
 		}
+		legacyRemember(d.base, "current", "/web/about")
 		cur.Service = about.Service
 	}
 	s := cur.Service

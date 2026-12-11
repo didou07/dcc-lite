@@ -190,7 +190,7 @@ function openServiceInfo() {
   openDialog($("#svcDialog"));
   svcLoad();
   window.clearInterval(svc.timer);
-  svc.timer = window.setInterval(() => { if ($("#svcDialog").open) svcLoad(); else window.clearInterval(svc.timer); }, 4000);
+  svc.timer = window.setInterval(() => { if ($("#svcDialog").open) svcLoad(); else window.clearInterval(svc.timer); }, 6000);
 }
 $("#nowInfo").addEventListener("click", openServiceInfo);
 $("#svcClose").addEventListener("click", () => $("#svcDialog").close());

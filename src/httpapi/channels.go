@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/didou07/dcc-lite/src/config"
@@ -109,24 +110,102 @@ func piconFile(ref string) string {
 	return strings.ReplaceAll(m[1], ":", "_") + ".png"
 }
 
+// The receiver runs its web server inside the Enigma2 main loop, so a heavy answer (the whole
+// channel list) delays everything queued behind it, remote keys included. Two guards:
+//   - the list is cached for a short while and identical requests share one fetch;
+//   - heavy requests wait a moment after a key press instead of competing with it.
+const channelCacheTTL = 30 * time.Second
+
+type channelCacheEntry struct {
+	mu   sync.Mutex
+	at   time.Time
+	body []byte
+}
+
+var channelCache sync.Map // base|path -> *channelCacheEntry
+
+func cachedServices(ctx context.Context, web deviceWeb, path string, refresh bool) (int, []byte, error) {
+	v, _ := channelCache.LoadOrStore(web.base+"|"+path, &channelCacheEntry{})
+	entry := v.(*channelCacheEntry)
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if !refresh && entry.body != nil && time.Since(entry.at) < channelCacheTTL {
+		return http.StatusOK, entry.body, nil
+	}
+	waitKeyQuiet(ctx, web.base)
+	status, body, err := web.getBounded(ctx, path, maxChannelListBytes)
+	if err == nil && status == http.StatusOK && len(body) <= 8<<20 {
+		entry.at, entry.body = time.Now(), body
+		pruneChannelCache(web.base + "|" + path)
+	} else {
+		entry.body = nil
+	}
+	return status, body, err
+}
+
+// pruneChannelCache drops answers that have expired, so lists asked for with many different
+// parameters (the programme grid) cannot pile up in memory.
+func pruneChannelCache(keep string) {
+	channelCache.Range(func(k, v any) bool {
+		if k == keep {
+			return true
+		}
+		e := v.(*channelCacheEntry)
+		if e.mu.TryLock() {
+			if e.body == nil || time.Since(e.at) > channelCacheTTL {
+				channelCache.Delete(k)
+			}
+			e.mu.Unlock()
+		}
+		return true
+	})
+}
+
+var lastKeyPress sync.Map // device base -> time.Time
+
+func noteKeyPress(base string) { lastKeyPress.Store(base, time.Now()) }
+
+// waitKeyQuiet pauses a heavy request for up to a second after the latest key press.
+func waitKeyQuiet(ctx context.Context, base string) {
+	v, ok := lastKeyPress.Load(base)
+	if !ok {
+		return
+	}
+	wait := 800*time.Millisecond - time.Since(v.(time.Time))
+	if wait <= 0 {
+		return
+	}
+	select {
+	case <-time.After(wait):
+	case <-ctx.Done():
+	}
+}
+
 func (s *Server) deviceChannels(w http.ResponseWriter, r *http.Request) {
 	profile, ok := s.enabledProfile(w, r)
 	if !ok {
 		return
 	}
 	path := "/api/getallservices"
+	params := []string{}
 	switch r.URL.Query().Get("type") {
 	case "", "tv":
 	case "radio":
-		path += "?type=radio"
+		params = append(params, "type=radio")
 	default:
 		writeError(w, http.StatusBadRequest, "type must be tv or radio")
 		return
 	}
-	web := newDeviceWeb(profile, 25*time.Second)
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	if r.URL.Query().Get("hide_scanned") == "1" {
+		params = append(params, "nolastscanned=1") // skips the huge "Last Scanned" bouquet
+	}
+	if len(params) > 0 {
+		path += "?" + strings.Join(params, "&")
+	}
+	web := newDeviceWeb(profile, 45*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	status, body, err := web.getBounded(ctx, path, maxChannelListBytes)
+	status, body, err := cachedServices(ctx, web, path, r.URL.Query().Get("refresh") == "1")
 	if writeWebStatus(w, web, status, err) {
 		return
 	}
@@ -194,6 +273,7 @@ func (s *Server) deviceZap(w http.ResponseWriter, r *http.Request) {
 	web := newDeviceWeb(profile, 10*time.Second)
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+	noteKeyPress(web.base)
 	path := "/api/zap?sRef=" + url.QueryEscape(ref)
 	if root := strings.TrimSpace(input.Root); bouquetRootPattern.MatchString(root) {
 		path += "&root=" + url.QueryEscape(root)
@@ -334,6 +414,7 @@ func (s *Server) deviceEPGNow(w http.ResponseWriter, r *http.Request) {
 	web := newDeviceWeb(profile, 20*time.Second)
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	waitKeyQuiet(ctx, web.base)
 	status, body, err := web.getBounded(ctx, "/api/epgnow?bRef="+url.QueryEscape(bouquet), maxChannelListBytes)
 	if writeWebStatus(w, web, status, err) {
 		return

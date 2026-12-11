@@ -4,7 +4,6 @@ package updater
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 )
@@ -31,7 +30,6 @@ func runAsync(e *testEnv, t *testing.T) (stop func()) {
 func TestRunNotifiesButNeverInstalls(t *testing.T) {
 	e := newEnv(t, "1.1.9", fakeRelease{tag: "v1.2.0"})
 	fastRun(e)
-	e.u.opt.Idle = func() bool { return true }
 	stop := runAsync(e, t)
 	defer stop()
 	deadline := time.Now().Add(5 * time.Second)
@@ -73,20 +71,24 @@ func TestRunDoesNotLookForUpdatesWhenNoticesAreOff(t *testing.T) {
 	}
 }
 
-func TestInstallIsRefusedWhileTransfersAreActive(t *testing.T) {
+func TestInstallIsNotBlockedByActiveWork(t *testing.T) {
 	e := newEnv(t, "1.1.9", fakeRelease{tag: "v1.2.0"})
 	if _, err := e.u.Check(ctx(t)); err != nil {
 		t.Fatal(err)
 	}
-	e.u.opt.Idle = func() bool { return false }
-	if err := e.u.Install(ctx(t)); !errors.Is(err, ErrActive) {
-		t.Fatalf("err = %v", err)
+	drained := false
+	e.u.opt.Activity = func() Activity { return Activity{Transfers: 2, Terminals: 1} }
+	e.u.opt.Drain = func(context.Context) { drained = true }
+	if a := e.u.Status().Active; a == nil || a.Transfers != 2 || a.Terminals != 1 {
+		t.Fatalf("status should report what the restart interrupts: %+v", a)
 	}
-	if e.exeContents(t) != oldBinary {
-		t.Fatal("program replaced while busy")
-	}
-	e.u.opt.Idle = func() bool { return true }
 	if err := e.u.Install(ctx(t)); err != nil {
-		t.Fatalf("install after becoming idle: %v", err)
+		t.Fatalf("install while busy: %v", err)
+	}
+	if !drained {
+		t.Fatal("running work was not given a chance to finish")
+	}
+	if e.exeContents(t) == oldBinary {
+		t.Fatal("program was not replaced")
 	}
 }

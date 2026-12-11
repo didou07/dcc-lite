@@ -8,6 +8,7 @@ const screenIntervalMs = () => {
 };
 function screenQuery() {
   const params = new URLSearchParams({ mode: $("#screenMode").value, width: $("#screenWidth").value });
+  if (typeof remote !== "undefined" && remote.watch) params.set("fresh", "1"); // just after a key press: skip the server's short cache
   return profileURL(screenView.profileID, `screen?${params}`);
 }
 const lagText = (ms) => `${Math.round(ms)} ms`;

@@ -170,14 +170,36 @@ func main() {
 	defer application.Close()
 	selfUpdater := updater.New(updater.Options{
 		Version: version, Variant: variant, DataDir: root, Log: logx.For("update"),
-		Idle: func() bool {
+		Activity: func() updater.Activity {
+			a := updater.Activity{}
 			for _, task := range application.Files.Tasks() {
 				if task.State == "queued" || task.State == "running" {
-					return false
+					a.Transfers++
 				}
 			}
-			// Never restart under an open terminal tab.
-			return application.Terminals == nil || application.Terminals.Attached() == 0
+			if application.Terminals != nil {
+				a.Terminals = application.Terminals.Attached()
+			}
+			return a
+		},
+		// The restart closes everything cleanly; give running transfers a moment to finish first.
+		Drain: func(ctx context.Context) {
+			for ctx.Err() == nil {
+				running := false
+				for _, task := range application.Files.Tasks() {
+					if task.State == "running" {
+						running = true
+						break
+					}
+				}
+				if !running {
+					return
+				}
+				select {
+				case <-time.After(500 * time.Millisecond):
+				case <-ctx.Done():
+				}
+			}
 		},
 	})
 	selfUpdater.CleanupOld()

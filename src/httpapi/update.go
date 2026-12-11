@@ -5,8 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"time"
-
-	"github.com/didou07/dcc-lite/src/updater"
 )
 
 func (s *Server) registerUpdateRoutes(mux *http.ServeMux) {
@@ -61,8 +59,6 @@ func (s *Server) installUpdate(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusBadGateway
 		if errors.Is(err, context.DeadlineExceeded) {
 			status = http.StatusGatewayTimeout
-		} else if errors.Is(err, updater.ErrActive) {
-			status = http.StatusConflict
 		}
 		writeError(w, status, err.Error())
 		return

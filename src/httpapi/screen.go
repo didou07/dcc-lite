@@ -15,10 +15,10 @@ import (
 
 const (
 	grabTimeout     = 90 * time.Second
-	grabMinInterval = 400 * time.Millisecond
+	grabMinInterval = 250 * time.Millisecond
 	grabFailPause   = 5 * time.Second
 	grabFailPauseMx = 30 * time.Second
-	grabGap         = 350 * time.Millisecond
+	grabGap         = 120 * time.Millisecond
 )
 
 type grabState struct {
@@ -94,7 +94,7 @@ func (g *grabState) cached(key string) []byte {
 
 // fetchGrab returns the picture and how long the receiver itself took to produce it
 // (zero when the picture came from the short cache).
-func fetchGrab(ctx context.Context, web deviceWeb, mode string, width int) ([]byte, time.Duration, *grabError) {
+func fetchGrab(ctx context.Context, web deviceWeb, mode string, width int, fresh bool) ([]byte, time.Duration, *grabError) {
 	st := grabStateFor(web.base)
 	key := fmt.Sprintf("%s/%d", mode, width)
 	if msg, left := st.coolingDown(); left > 0 {
@@ -121,7 +121,7 @@ func fetchGrab(ctx context.Context, web deviceWeb, mode string, width int) ([]by
 			return nil, 0, &grabError{"web_error", "cancelled"}
 		}
 	}
-	if body := st.cached(key); body != nil {
+	if body := st.cached(key); body != nil && !fresh {
 		return body, 0, nil
 	}
 	if msg, left := st.coolingDown(); left > 0 {
@@ -468,7 +468,7 @@ func (s *Server) deviceScreen(w http.ResponseWriter, r *http.Request) {
 		width = n
 	}
 	web := newDeviceWeb(profile, grabTimeout)
-	body, took, gerr := fetchGrab(r.Context(), web, mode, width)
+	body, took, gerr := fetchGrab(r.Context(), web, mode, width, r.URL.Query().Get("fresh") == "1")
 	if gerr != nil {
 		if r.Context().Err() != nil {
 			return

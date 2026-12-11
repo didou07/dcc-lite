@@ -273,6 +273,7 @@ func (d deviceWeb) pressRaw(ctx context.Context, pathAndQuery string) (int, []by
 }
 
 func (d deviceWeb) pressRemote(ctx context.Context, apiPath string) (int, []byte, error) {
+	noteKeyPress(d.base)
 	status, body, err := d.pressFallback(ctx, apiPath)
 	if err != nil || !webUnsupported(status) {
 		return status, body, err

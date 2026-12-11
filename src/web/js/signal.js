@@ -205,11 +205,12 @@ function sigBeep() {
   sig.beepTimer = window.setTimeout(sigBeep, Math.max(100, gap));
 }
 function sigSoundView(on) {
-  const b = $("#sigSound");
-  b.setAttribute("aria-pressed", String(on));
-  b.classList.toggle("primary", on);
-  b.querySelector("use").setAttribute("href", on ? "#i-volume" : "#i-volume-off");
-  b.title = on ? "Sound: on. Beeps faster as the signal improves" : "Sound: off. Beeps faster as the signal improves";
+  for (const b of document.querySelectorAll("[data-sig-sound]")) {
+    b.setAttribute("aria-pressed", String(on));
+    b.classList.toggle("primary", on);
+    b.querySelector("use").setAttribute("href", on ? "#i-volume" : "#i-volume-off");
+    b.title = on ? "Sound: on. Beeps faster as the signal improves" : "Sound: off. Beeps faster as the signal improves";
+  }
 }
 function sigSetSound(on) {
   sig.sound = on;
@@ -259,9 +260,11 @@ async function sigLoop(gen) {
 }
 
 function sigSetPauseLabel(paused) {
-  $("#sigPause").title = paused ? "Resume" : "Pause";
-  $("#sigPause").setAttribute("aria-label", paused ? "Resume" : "Pause");
-  $("#sigPause use").setAttribute("href", paused ? "#i-play" : "#i-pause");
+  for (const b of document.querySelectorAll("[data-sig-pause]")) {
+    b.title = paused ? "Resume" : "Pause";
+    b.setAttribute("aria-label", paused ? "Resume" : "Pause");
+    b.querySelector("use").setAttribute("href", paused ? "#i-play" : "#i-pause");
+  }
 }
 function sigResetPeaks() {
   sig.best = null; sig.worst = null;
@@ -277,7 +280,7 @@ function signalStop() {
   sigSetSound(false);
   sigSetLive("wait", "Idle");
   sigWake(false);
-  if (document.fullscreenElement === $("#sigBody")) document.exitFullscreen?.().catch(() => {});
+  sigSetFull(false);
 }
 let sigLock = null;
 async function sigWake(on) {
@@ -322,19 +325,37 @@ function signalEnter() {
 for (const [select, key] of [["#sigSpeed", "signal.speed"], ["#sigGood", "signal.good"]]) {
   $(select).addEventListener("change", () => { store.set(key, $(select).value); if (select === "#sigGood") { sigPlaceThreshold(); if (sig.last) sigRender(sig.last); } sigDraw(); sig.wake?.(); });
 }
-$("#sigPause").addEventListener("click", () => {
+function sigTogglePause() {
   sig.paused = !sig.paused;
   sigSetPauseLabel(sig.paused);
   sigSetLive(sig.paused ? "paused" : "wait", sig.paused ? "Paused" : "Waiting");
   if (sig.paused) window.clearTimeout(sig.beepTimer); else { sig.wake?.(); sigBeep(); }
-});
+}
+for (const b of document.querySelectorAll("[data-sig-pause]")) b.addEventListener("click", sigTogglePause);
 $("#sigPeakReset").addEventListener("click", sigResetPeaks);
-$("#sigSound").addEventListener("click", () => sigSetSound(!sig.sound));
+for (const b of document.querySelectorAll("[data-sig-sound]")) b.addEventListener("click", () => sigSetSound(!sig.sound));
 window.addEventListener("resize", () => { if (view.current === "signal") sigDraw(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && view.current === "signal") { sig.wake?.(); sigWake(true); } });
-document.addEventListener("fullscreenchange", () => { if (view.current === "signal") window.requestAnimationFrame(sigDraw); });
-$("#sigFull").addEventListener("click", () => {
+// Full screen for aiming. The class does the real work (it also works on iPhone Safari,
+// which cannot fullscreen a single element); the native API is only a bonus on top.
+function sigSetFull(on) {
   const body = $("#sigBody");
-  if (document.fullscreenElement === body) document.exitFullscreen?.(); else body.requestFullscreen?.().catch(() => toast("Full screen is not available here", "error"));
+  if (!body) return;
+  const was = body.classList.contains("is-full");
+  body.classList.toggle("is-full", on);
+  document.documentElement.classList.toggle("sig-lock", on);
+  $("#sigFull use").setAttribute("href", on ? "#i-collapse" : "#i-expand");
+  if (on && !document.fullscreenElement) body.requestFullscreen?.().catch(() => {});
+  if (!on && document.fullscreenElement === body) document.exitFullscreen?.().catch(() => {});
+  if (on !== was) window.requestAnimationFrame(sigDraw);
+}
+document.addEventListener("fullscreenchange", () => {
+  const body = $("#sigBody");
+  if (body.classList.contains("is-full") && !document.fullscreenElement && sig.nativeFull) sigSetFull(false);
+  sig.nativeFull = document.fullscreenElement === body;
+  if (view.current === "signal") window.requestAnimationFrame(sigDraw);
 });
+document.addEventListener("keydown", (event) => { if (event.key === "Escape" && $("#sigBody").classList.contains("is-full")) sigSetFull(false); });
+$("#sigFull").addEventListener("click", () => sigSetFull(!$("#sigBody").classList.contains("is-full")));
+$("#sigExit").addEventListener("click", () => sigSetFull(false));
 new ResizeObserver(() => { if (view.current === "signal") sigDraw(); }).observe($("#sigCanvas"));

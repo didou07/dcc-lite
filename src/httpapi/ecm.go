@@ -110,7 +110,7 @@ func (s *Server) deviceLiveECM(w http.ResponseWriter, r *http.Request) {
 	web := newDeviceWeb(profile, 8*time.Second)
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	status, body, err := web.getBounded(ctx, web.fileAddress("/tmp/ecm.info"), 8192)
+	status, body, err := web.getFileCached(ctx, "/tmp/ecm.info", 8192)
 	if err != nil || status == http.StatusUnauthorized || status == http.StatusForbidden {
 		if writeWebStatus(w, web, status, err) {
 			return

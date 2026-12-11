@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -113,20 +114,14 @@ func (s *Server) deviceSignal(w http.ResponseWriter, r *http.Request) {
 	web := newDeviceWeb(profile, 4*time.Second)
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	status, raw, err := getJSONMap(ctx, web, "/api/tunersignal")
+	status, raw, err := getSignalMap(ctx, web)
 	if err != nil || status != http.StatusOK {
-
-		if status == http.StatusNotFound {
-			status, raw, err = getJSONMap(ctx, web, "/api/signal")
-		}
-		if err != nil || status != http.StatusOK {
-			if err == nil && status == http.StatusOK {
-				writeJSON(w, http.StatusBadGateway, map[string]any{"error": "The receiver did not return its signal.", "code": "web_error"})
-				return
-			}
-			writeWebStatus(w, web, status, err)
+		if err == nil && status == http.StatusOK {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "The receiver did not return its signal.", "code": "web_error"})
 			return
 		}
+		writeWebStatus(w, web, status, err)
+		return
 	}
 	signal := buildLiveSignal(raw)
 	if r.URL.Query().Get("channel") == "1" {
@@ -142,4 +137,21 @@ func (s *Server) currentChannelName(ctx context.Context, web deviceWeb) string {
 		return ""
 	}
 	return jsonText(asMap(m["info"])["name"])
+}
+
+// signalPaths remembers, per receiver, that only the old /api/signal answers, so the meter does
+// not ask twice (and fail once) on every reading.
+var signalPaths sync.Map
+
+func getSignalMap(ctx context.Context, web deviceWeb) (int, map[string]any, error) {
+	if v, ok := signalPaths.Load(web.base); ok {
+		return getJSONMap(ctx, web, v.(string))
+	}
+	status, raw, err := getJSONMap(ctx, web, "/api/tunersignal")
+	if err == nil && status == http.StatusNotFound {
+		if status, raw, err = getJSONMap(ctx, web, "/api/signal"); err == nil && status == http.StatusOK {
+			signalPaths.Store(web.base, "/api/signal")
+		}
+	}
+	return status, raw, err
 }

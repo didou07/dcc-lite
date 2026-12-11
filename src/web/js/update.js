@@ -39,6 +39,13 @@ function updRender(status) {
   else if (status.available) text = `Version ${status.latest} is available.`;
   else if (status.checked_at && !status.checked_at.startsWith("0001")) text = `You have the latest version (${status.current}).`;
   else text = `Installed version: ${status.current}.`;
+  const act = status.active;
+  if (status.available && act && (act.transfers || act.terminals)) {
+    const parts = [];
+    if (act.transfers) parts.push(`${act.transfers} running transfer${act.transfers > 1 ? "s" : ""}`);
+    if (act.terminals) parts.push(`${act.terminals} open terminal${act.terminals > 1 ? "s" : ""}`);
+    text += ` Installing will restart DCC Lite and close ${parts.join(" and ")}; there is no need to stop anything first.`;
+  }
   $("#updSummary").textContent = text;
   const notes = $("#updNotes");
   const cleanNotes = updCleanNotes(status.notes);

@@ -73,6 +73,7 @@ func syslogReadCommand(source, file string, lines, limit int) string {
 	case "syslog":
 		return `if [ -f /var/log/messages ]; then F=/var/log/messages; T=$(wc -l < $F); echo "@@meta size=0 lines=$T"; tail -n ` + n + ` $F | tail -c ` + capArg + `; ` +
 			`elif command -v logread >/dev/null 2>&1; then T=$(logread 2>/dev/null | wc -l); echo "@@meta size=0 lines=$T"; logread 2>/dev/null | tail -n ` + n + ` | tail -c ` + capArg + `; ` +
+			`elif command -v journalctl >/dev/null 2>&1; then T=$(journalctl --no-pager -q -n ` + strconv.Itoa(lines+1) + ` 2>/dev/null | wc -l); echo "@@meta size=0 lines=$T"; journalctl --no-pager -q -n ` + n + ` 2>/dev/null | tail -c ` + capArg + `; ` +
 			`else echo "@@missing"; fi; true`
 	}
 	q := "'" + file + "'"

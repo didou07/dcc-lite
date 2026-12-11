@@ -103,7 +103,7 @@ func diagnoseWeb(ctx context.Context, web deviceWeb) []diagnoseCheck {
 	}
 
 	began = time.Now()
-	status, body, err = web.getBounded(ctx, "/api/getallservices", maxChannelListBytes)
+	status, body, err = web.getBounded(ctx, "/api/getallservices?nolastscanned=1", maxChannelListBytes) // the check only counts channels; the huge "Last Scanned" bouquet is skipped
 	timed(&channels, began)
 	var list struct {
 		Services []struct {

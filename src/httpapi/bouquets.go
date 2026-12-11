@@ -546,9 +546,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 	if len(providers) > 400 {
 		providers = providers[:400]
 	}
-	sort.SliceStable(matches, func(i, j int) bool {
-		return strings.ToLower(matches[i].Name) < strings.ToLower(matches[j].Name)
-	})
+	sort.Stable(byLowerName{matches, lowerNames(matches)})
 	truncated := false
 	if len(matches) > maxServiceResults {
 		matches, truncated = matches[:maxServiceResults], true
@@ -570,4 +568,24 @@ func mergeServices(base, next []enigma2.Service) []enigma2.Service {
 		}
 	}
 	return base
+}
+
+type byLowerName struct {
+	list []enigma2.Service
+	keys []string
+}
+
+func lowerNames(list []enigma2.Service) []string {
+	keys := make([]string, len(list))
+	for i, svc := range list {
+		keys[i] = strings.ToLower(svc.Name)
+	}
+	return keys
+}
+
+func (b byLowerName) Len() int           { return len(b.list) }
+func (b byLowerName) Less(i, j int) bool { return b.keys[i] < b.keys[j] }
+func (b byLowerName) Swap(i, j int) {
+	b.list[i], b.list[j] = b.list[j], b.list[i]
+	b.keys[i], b.keys[j] = b.keys[j], b.keys[i]
 }

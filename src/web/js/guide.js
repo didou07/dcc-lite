@@ -202,7 +202,7 @@ async function gdDeleteTimer(t) {
 function gdTimerNode(t) {
   const [label, kind] = gdTimerState(t);
   const known = gdChannelOf(t.ref) || { ref: t.ref, name: t.channel, picon: true };
-  const when = `${gdDay(t.begin, false)} ${gdClock(t.begin)}–${gdClock(t.end)}`;
+  const when = `${gdDay(t.begin, false)} ${gdClock(t.begin)}${t.end > t.begin ? `–${gdClock(t.end)}` : ""}`;
   const repeat = gdRepeat(t.repeated);
   const acts = h("div", { class: "gd-acts" },
     t.state === 3 ? null : iconButton("edit", "Edit this timer", () => openTimerEditor(t)),
@@ -212,7 +212,7 @@ function gdTimerNode(t) {
     h("div", { class: "gd-time" }, piconNode(known, t.channel)),
     h("div", { class: "gd-main" },
       h("div", { class: "gd-title" }, t.title || "Timer", h("span", { class: `badge ${kind}`, text: label })),
-      h("div", { class: "gd-short ellipsis", text: [t.channel, when, gdDuration(t.end - t.begin), repeat].filter(Boolean).join(" · ") }),
+      h("div", { class: "gd-short ellipsis", text: [t.channel, when, t.end > t.begin ? gdDuration(t.end - t.begin) : "", repeat].filter(Boolean).join(" · ") }),
       t.file ? h("div", { class: "gd-short ellipsis", title: t.file, text: t.file }) : null),
     acts);
 }

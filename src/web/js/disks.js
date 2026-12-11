@@ -1,8 +1,9 @@
 "use strict";
 
-const dk = { profileID: "", gen: 0, busy: false, info: null, timer: 0, last: 0, formatAck: "", target: null, mountEdited: false };
+const dk = { profileID: "", gen: 0, busy: false, info: null, timer: 0, last: 0, formatAck: "", target: null, mountEdited: false, idle: 0, signature: "" };
 const DK_POLL_MS = 15000;
 const DK_FORMAT_POLL_MS = 3000;
+const DK_IDLE_STEPS = 2;
 const DK_SHARE_PANES = { cifs: "SMB version", nfs: "NFS version" };
 
 const dkMountOK = (path) => /^\/(media|mnt)\/[A-Za-z0-9._-]{1,48}(\/[A-Za-z0-9._-]{1,48}){0,2}$/.test(path) && !path.includes("..");
@@ -196,6 +197,10 @@ async function dkLoad({ quiet = false } = {}) {
   try {
     const info = await api(profileURL(device.id, "disks/info"));
     if (generation === dk.gen) {
+      const { memory, ...steady } = info;
+      const signature = JSON.stringify(steady);
+      dk.idle = quiet && signature === dk.signature ? Math.min(dk.idle + 1, DK_IDLE_STEPS) : 0;
+      dk.signature = signature;
       if (!quiet || JSON.stringify(info) !== JSON.stringify(dk.info)) dkRender(info);
       return info;
     }
@@ -215,7 +220,7 @@ function dkWatch() {
   clearInterval(dk.timer);
   dk.timer = setInterval(() => {
     if (view.current !== "disks" || document.hidden || dk.busy) return;
-    const wait = dkFormatting() ? DK_FORMAT_POLL_MS : DK_POLL_MS;
+    const wait = dkFormatting() ? DK_FORMAT_POLL_MS : DK_POLL_MS * (1 << dk.idle);
     if (Date.now() - dk.last >= wait) dkLoad({ quiet: true });
   }, DK_FORMAT_POLL_MS);
 }

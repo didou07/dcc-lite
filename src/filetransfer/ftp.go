@@ -697,6 +697,19 @@ func (c *FTPClient) simplePathCommand(ctx context.Context, command, remotePath s
 	return fmt.Errorf("FTP %s failed (%d)", command, code)
 }
 
+// ftpCopyBuffer is the copy buffer for FTP data; larger than io.Copy's 32 KB default, it
+// means fewer syscalls and fewer progress callbacks on fast links.
+const ftpCopyBuffer = 256 << 10
+
+// tuneDataConn enlarges the socket buffers of a data connection.
+func tuneDataConn(conn net.Conn) {
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.SetReadBuffer(1 << 20)
+		_ = tcp.SetWriteBuffer(1 << 20)
+		_ = tcp.SetNoDelay(true)
+	}
+}
+
 func (c *FTPClient) transfer(ctx context.Context, command, remotePath string, source io.Reader, destination io.Writer, total int64, progress func(core.TransferProgress)) error {
 	return c.transferAtOffset(ctx, command, remotePath, source, destination, total, 0, progress)
 }
@@ -708,6 +721,7 @@ func (c *FTPClient) transferAtOffset(ctx context.Context, command, remotePath st
 		return err
 	}
 	dataConn := net.Conn(rawConn)
+	tuneDataConn(rawConn)
 	c.arm(ctx, ftpControlTimeout)
 	if offset > 0 {
 		code, _, restErr := c.command("REST", strconv.FormatInt(offset, 10))
@@ -734,9 +748,9 @@ func (c *FTPClient) transferAtOffset(ctx context.Context, command, remotePath st
 	var copied int64
 	var copyErr error
 	if source != nil {
-		copied, copyErr = io.Copy(dataConn, &progressReader{reader: source, total: total, done: offset, callback: progress, pace: newPacer(ctx)})
+		copied, copyErr = io.CopyBuffer(dataConn, &progressReader{reader: source, total: total, done: offset, callback: progress, pace: newPacer(ctx)}, make([]byte, ftpCopyBuffer))
 	} else {
-		copied, copyErr = io.Copy(&progressWriter{writer: destination, total: total, done: offset, callback: progress, pace: newPacer(ctx)}, dataConn)
+		copied, copyErr = io.CopyBuffer(&progressWriter{writer: destination, total: total, done: offset, callback: progress, pace: newPacer(ctx)}, dataConn, make([]byte, ftpCopyBuffer))
 	}
 	closeErr := dataConn.Close()
 	stopData()

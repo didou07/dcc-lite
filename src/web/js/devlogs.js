@@ -4,7 +4,8 @@
 const DL_ERR = /\b(?:errors?|fail(?:ed|ure|s)?|fatal|crash(?:ed)?|traceback|exception|segfault|panic|oops)\b/i;
 const DL_WARN = /\bwarn(?:ing|ings)?\b/i;
 const DL_MARKS_MAX = 5000;
-const dl = { profileID: "", gen: 0, files: null, text: "", meta: null, query: "", only: false, hit: -1, marks: [], capped: false, loading: false, timer: 0 };
+const dl = { profileID: "", gen: 0, files: null, text: "", meta: null, query: "", only: false, hit: -1, marks: [], capped: false, loading: false, timer: 0, run: 0, idle: 0 };
+const DL_FOLLOW_MS = [5000, 10000, 20000, 30000];
 
 function dlError(message) {
   const node = $("#dlError");
@@ -121,7 +122,7 @@ async function dlLoad(quiet = false) {
   const query = dlQuery($("#dlSource").value);
   if (!query) return;
   const gen = ++dl.gen;
-  if (!quiet) { dlError(""); dlSetBusy(true); store.set("dl.source", $("#dlSource").value); }
+  if (!quiet) { dl.idle = 0; dlError(""); dlSetBusy(true); store.set("dl.source", $("#dlSource").value); }
   try {
     const data = await api(`/api/v1/profiles/${encodeURIComponent(device.id)}/syslogs/read?${query}&lines=${encodeURIComponent($("#dlLines").value)}`);
     if (gen !== dl.gen) return;
@@ -143,17 +144,28 @@ async function dlLoad(quiet = false) {
   }
 }
 
+// every read opens a new Telnet session on the receiver, so Follow slows down while the log stands still
 function dlFollow(on) {
-  window.clearInterval(dl.timer);
+  window.clearTimeout(dl.timer);
   dl.timer = 0;
+  dl.idle = 0;
+  const run = ++dl.run;
   $("#dlFollow").setAttribute("aria-pressed", String(on));
   if (!on) return;
   const pre = $("#dlText");
   pre.scrollTop = pre.scrollHeight;
-  dl.timer = window.setInterval(() => {
-    if (document.hidden || dl.loading || !$("#logsPaneDevice").offsetParent || dl.profileID !== currentDevice()?.id) return;
-    dlLoad(true);
-  }, 5000);
+  const next = () => {
+    dl.timer = window.setTimeout(async () => {
+      if (!document.hidden && !dl.loading && $("#logsPaneDevice").offsetParent && dl.profileID === currentDevice()?.id) {
+        const before = dl.text;
+        await dlLoad(true);
+        if (run !== dl.run) return;
+        dl.idle = dl.text === before ? Math.min(dl.idle + 1, DL_FOLLOW_MS.length - 1) : 0;
+      }
+      next();
+    }, DL_FOLLOW_MS[dl.idle]);
+  };
+  next();
 }
 
 async function dlEnter() {

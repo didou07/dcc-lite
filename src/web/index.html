@@ -780,13 +780,18 @@
         <select id="sigGood"><option value="50">50 %</option><option value="60">60 %</option><option value="70">70 %</option><option value="80">80 %</option></select>
       </label>
       <span class="spacer"></span>
-      <button class="btn sm sq" id="sigSound" type="button" aria-pressed="false" title="Sound: off. Beeps faster as the signal improves" aria-label="Sound"><svg class="ic" aria-hidden="true"><use href="#i-volume-off"/></svg></button>
+      <button class="btn sm sq" id="sigSound" data-sig-sound type="button" aria-pressed="false" title="Sound: off. Beeps faster as the signal improves" aria-label="Sound"><svg class="ic" aria-hidden="true"><use href="#i-volume-off"/></svg></button>
       <button class="btn sm sq" id="sigPeakReset" type="button" title="Forget the best and worst values" aria-label="Reset peak"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
-      <button class="btn sm sq" id="sigPause" type="button" aria-label="Pause" title="Pause"><svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg></button>
+      <button class="btn sm sq" id="sigPause" data-sig-pause type="button" aria-label="Pause" title="Pause"><svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg></button>
       <button class="btn sm sq" id="sigFull" type="button" title="Full screen, for a phone or tablet next to the dish" aria-label="Full screen"><svg class="ic" aria-hidden="true"><use href="#i-expand"/></svg></button>
     </div>
     <div class="sig-body" id="sigBody">
       <div class="sig-card sig-main" id="sigMain" data-level="none">
+        <div class="sig-quick" id="sigQuick">
+          <button class="btn sm sq" id="sigSound2" data-sig-sound type="button" aria-pressed="false" title="Sound" aria-label="Sound"><svg class="ic" aria-hidden="true"><use href="#i-volume-off"/></svg></button>
+          <button class="btn sm sq" id="sigPause2" data-sig-pause type="button" aria-label="Pause" title="Pause"><svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg></button>
+          <button class="btn sm sq" id="sigExit" type="button" aria-label="Exit full screen" title="Exit full screen"><svg class="ic" aria-hidden="true"><use href="#i-collapse"/></svg></button>
+        </div>
         <div class="sig-channel" id="sigChannel"></div>
         <div class="sig-meter" role="meter" aria-label="Signal quality (SNR)" aria-valuemin="0" aria-valuemax="100" id="sigMeter">
           <div class="sig-big"><span id="sigValue">—</span><small>%</small></div>
@@ -863,6 +868,10 @@
         <button class="btn sm remote-more" id="remoteMore" type="button" aria-expanded="false"><svg class="ic" aria-hidden="true"><use href="#i-chev-down"/></svg><span>More keys</span></button>
         <p class="form-error" id="remoteError" role="alert" hidden></p>
       </aside>
+      <div class="seg ph-switch" id="phoneSwitch" role="radiogroup" aria-label="Show">
+        <button type="button" role="radio" data-pane="remote" aria-checked="true"><svg class="ic" aria-hidden="true"><use href="#i-remote"/></svg>Remote</button>
+        <button type="button" role="radio" data-pane="channels" aria-checked="false"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg>Channels</button>
+      </div>
       <div class="screen-main">
         <div class="nowbar" id="nowBar" hidden>
           <span class="picon" id="nowPicon" aria-hidden="true"></span>
@@ -961,7 +970,10 @@
             <button type="button" role="radio" data-kind="radio" aria-checked="false" title="Radio" aria-label="Radio"><svg class="ic" aria-hidden="true"><use href="#i-radio"/></svg></button>
           </div>
           <label class="sr-only" for="channelBouquet">Bouquet</label>
-          <select id="channelBouquet"></select>
+          <div class="ch-bqrow">
+            <select id="channelBouquet"></select>
+            <button class="remote-top ch-noscan" id="channelNoScan" type="button" aria-pressed="false" title="Hide the “Last Scanned” list (faster on large receivers)" aria-label="Hide the “Last Scanned” list"><svg class="ic" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
+          </div>
           <div class="filterbar">
             <svg class="ic sm"><use href="#i-search"/></svg>
             <input class="filter-input" id="channelFilter" type="search" placeholder="Search, or type a number + Enter" aria-label="Search channels" autocomplete="off" spellcheck="false">

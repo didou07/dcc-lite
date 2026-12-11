@@ -173,7 +173,7 @@ async function saveTimerEdit(event) {
   if (!name) { tmError("The timer needs a name."); return; }
   const begin = !tmState.isNew && $("#tmBegin").value === tmState.beginText ? t.begin : tmParse($("#tmBegin").value);
   const end = !tmState.isNew && $("#tmEnd").value === tmState.endText ? t.end : tmParse($("#tmEnd").value);
-  if (!begin || !end || end <= begin) { tmError("The timer must end after it starts."); return; }
+  if (!begin || !end || end < begin || (end === begin && $("#tmKind").value !== "play")) { tmError("The timer must end after it starts."); return; }
   if (end - begin > 48 * 3600) { tmError("A timer can be at most 48 hours long."); return; }
   const ref = tmState.isNew ? $("#tmChannel").value : t.ref;
   if (!ref) { tmError("Choose the channel for this timer."); return; }

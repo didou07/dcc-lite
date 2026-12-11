@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,15 +42,12 @@ func newDeviceWeb(profile config.Profile, timeout time.Duration) deviceWeb {
 	if user == "" {
 		user = config.DefaultUsername
 	}
-	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if scheme == "https" && profile.InsecureTLS {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.TLSHandshakeTimeout = timeout
-		transport.TLSClientConfig = &tls.Config{
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: true,
-		}
-		client.Transport = transport
+	insecure := scheme == "https" && profile.InsecureTLS
+	client := &http.Client{
+		Timeout:       timeout,
+		Jar:           sharedJar(scheme+"://"+net.JoinHostPort(strings.Trim(profile.Host, "[]"), strconv.Itoa(port)), user, profile.Password),
+		Transport:     sharedTransport(scheme+"://"+net.JoinHostPort(strings.Trim(profile.Host, "[]"), strconv.Itoa(port)), insecure),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return deviceWeb{
 		base:       scheme + "://" + net.JoinHostPort(strings.Trim(profile.Host, "[]"), strconv.Itoa(port)),
@@ -65,6 +63,54 @@ func newDeviceWeb(profile config.Profile, timeout time.Duration) deviceWeb {
 }
 
 const maxWebRequestsPerDevice = 2
+
+// deviceJars keeps the receiver's session cookie. OpenWebif opens a new server-side session
+// for every request that arrives without its cookie and, with a password set, re-checks the
+// (deliberately slow) password hash each time. Sending the cookie back lets it skip that work
+// and stops thousands of throw-away sessions piling up on a small receiver.
+var deviceJars sync.Map
+
+func sharedJar(base, user, pass string) http.CookieJar {
+	key := base + "|" + user + "|" + pass
+	if v, ok := deviceJars.Load(key); ok {
+		return v.(http.CookieJar)
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return nil
+	}
+	actual, _ := deviceJars.LoadOrStore(key, jar)
+	return actual.(http.CookieJar)
+}
+
+// deviceTransports keeps one connection pool per receiver so that keep-alive (and TLS
+// sessions) are reused between requests instead of being rebuilt for every key press
+// or screenshot.
+var deviceTransports sync.Map
+
+func sharedTransport(base string, insecure bool) *http.Transport {
+	key := base
+	if insecure {
+		key += "|insecure"
+	}
+	if v, ok := deviceTransports.Load(key); ok {
+		return v.(*http.Transport)
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConns = 8
+	t.MaxIdleConnsPerHost = 4
+	t.IdleConnTimeout = 60 * time.Second
+	t.TLSHandshakeTimeout = 10 * time.Second
+	t.DisableCompression = false
+	t.ForceAttemptHTTP2 = false
+	if insecure {
+		t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true, ClientSessionCache: tls.NewLRUClientSessionCache(8)}
+	} else if strings.HasPrefix(base, "https://") {
+		t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, ClientSessionCache: tls.NewLRUClientSessionCache(8)}
+	}
+	actual, _ := deviceTransports.LoadOrStore(key, t)
+	return actual.(*http.Transport)
+}
 
 var webSlots sync.Map
 
@@ -115,6 +161,9 @@ func (d deviceWeb) sendOnce(ctx context.Context, method, pathAndQuery, form stri
 	}
 	if form != "" {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if since, _ := ctx.Value(ifModifiedKey{}).(string); since != "" && method == http.MethodGet {
+		req.Header.Set("If-Modified-Since", since)
 	}
 	if d.pass != "" {
 		req.SetBasicAuth(d.user, d.pass)

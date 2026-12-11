@@ -120,7 +120,7 @@ func (s *Server) deviceServiceInfo(w http.ResponseWriter, r *http.Request) {
 	add(&ids, "Service reference", ref)
 
 	var ecm []infoPair
-	if status, body, err := web.getBounded(ctx, web.fileAddress("/tmp/ecm.info"), 8192); err == nil && status == http.StatusOK {
+	if status, body, err := web.getFileCached(ctx, "/tmp/ecm.info", 8192); err == nil && status == http.StatusOK {
 		if text := string(body); !strings.HasPrefix(text, "File '") {
 			ecm = parseECM(text)
 		}
@@ -172,7 +172,7 @@ func (s *Server) deviceEPGGrid(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	path := "/api/epgbouquet?bRef=" + url.QueryEscape(bouquet) + "&time=" + strconv.FormatInt(from, 10) + "&endTime=" + strconv.FormatInt(to, 10)
-	status, body, err := web.getBounded(ctx, path, maxChannelListBytes)
+	status, body, err := cachedServices(ctx, web, path, query.Get("refresh") == "1")
 	if writeWebStatus(w, web, status, err) {
 		return
 	}

@@ -102,3 +102,28 @@ func TestSyslogListCommandFindsFiles(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 }
+
+func TestSyslogFallsBackToJournal(t *testing.T) {
+	if c := syslogReadCommand("syslog", "", 500, syslogViewCap); !strings.Contains(c, "journalctl") || !strings.Contains(c, "-n 501") {
+		t.Fatalf("the system log has no journal fallback: %s", c)
+	}
+}
+
+func TestTimerSpanOK(t *testing.T) {
+	cases := []struct {
+		begin, end int64
+		zap, want  bool
+	}{
+		{100, 200, false, true},
+		{100, 200, true, true},
+		{100, 100, true, true},
+		{100, 100, false, false},
+		{100, 99, true, false},
+		{0, 100, false, false},
+	}
+	for _, c := range cases {
+		if got := timerSpanOK(c.begin, c.end, c.zap); got != c.want {
+			t.Errorf("timerSpanOK(%d, %d, zap=%v) = %v, want %v", c.begin, c.end, c.zap, got, c.want)
+		}
+	}
+}

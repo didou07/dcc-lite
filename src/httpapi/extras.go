@@ -103,7 +103,7 @@ func (s *Server) deviceTimerChange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "not a channel reference")
 		return
 	}
-	if in.OldBegin <= 0 || in.OldEnd <= in.OldBegin {
+	if in.OldBegin <= 0 || in.OldEnd < in.OldBegin {
 		writeError(w, http.StatusBadRequest, "not a timer")
 		return
 	}
@@ -112,7 +112,7 @@ func (s *Server) deviceTimerChange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the timer needs a name")
 		return
 	}
-	if in.Begin <= 0 || in.End <= in.Begin || in.End-in.Begin > maxTimerSpan {
+	if !timerSpanOK(in.Begin, in.End, in.JustPlay) || in.End-in.Begin > maxTimerSpan {
 		writeError(w, http.StatusBadRequest, "the timer needs a start before its end, at most 48 hours long")
 		return
 	}

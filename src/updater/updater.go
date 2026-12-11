@@ -37,7 +37,11 @@ type Options struct {
 	Variant string
 	DataDir string // stores update.json and downloads
 	Log     *slog.Logger
-	Idle    func() bool
+	// Activity reports what a restart would interrupt (open transfers, terminal tabs). It
+	// only informs the person; it never blocks an update.
+	Activity func() Activity
+	// Drain runs just before the restart so running work can wind down gracefully.
+	Drain func(ctx context.Context)
 
 	// Overridable for tests.
 	APIBase                      string
@@ -45,6 +49,12 @@ type Options struct {
 	Client                       *http.Client
 	trustAll                     bool
 	firstCheck, every, retryBusy time.Duration // zero = package defaults
+}
+
+// Activity counts the work a restart would interrupt.
+type Activity struct {
+	Transfers int `json:"transfers"`
+	Terminals int `json:"terminals"`
 }
 
 type Status struct {
@@ -59,6 +69,7 @@ type Status struct {
 	ReleaseURL string    `json:"release_url,omitempty"`
 	Notes      string    `json:"notes,omitempty"`
 	Error      string    `json:"error,omitempty"`
+	Active     *Activity `json:"active,omitempty"` // what the restart will close; informational only
 }
 
 type Updater struct {
@@ -146,8 +157,14 @@ func (u *Updater) supported() (bool, string) {
 
 func (u *Updater) Status() Status {
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	return u.st
+	st := u.st
+	u.mu.Unlock()
+	if u.opt.Activity != nil {
+		if a := u.opt.Activity(); a.Transfers > 0 || a.Terminals > 0 {
+			st.Active = &a
+		}
+	}
+	return st
 }
 
 func (u *Updater) DisableNotify() {
@@ -313,12 +330,13 @@ func truncate(s string, n int) string {
 	return s
 }
 
-var ErrActive = errors.New("file transfers or terminal sessions are active; finish or close them, then install the update")
+// drainTimeout is how long running work may finish before the restart goes ahead anyway.
+const drainTimeout = 20 * time.Second
 
+// Install downloads, verifies and swaps in the new program, then asks for a restart.
+// Running transfers and open terminal tabs never block it: they get a short chance to
+// finish and are closed by the restart.
 func (u *Updater) Install(ctx context.Context) error {
-	if u.opt.Idle != nil && !u.opt.Idle() {
-		return ErrActive
-	}
 	if err := u.begin("installing"); err != nil {
 		return err
 	}
@@ -348,8 +366,13 @@ func (u *Updater) install(ctx context.Context) error {
 	if !u.trusted(pkg.URL) || !u.trusted(sums.URL) {
 		return errors.New("release assets are not hosted on the project's GitHub releases")
 	}
-	want, err := u.fetchChecksum(ctx, sums.URL, pkg.Name)
-	if err != nil {
+	var want string
+	var err error
+	if err = retry(ctx, func() error {
+		var e error
+		want, e = u.fetchChecksum(ctx, sums.URL, pkg.Name)
+		return e
+	}); err != nil {
 		return err
 	}
 	dir := filepath.Join(u.opt.DataDir, "updates")
@@ -358,7 +381,7 @@ func (u *Updater) install(ctx context.Context) error {
 	}
 	zipPath := filepath.Join(dir, pkg.Name)
 	defer os.Remove(zipPath)
-	if err := u.download(ctx, pkg.URL, zipPath, want); err != nil {
+	if err := retry(ctx, func() error { return u.download(ctx, pkg.URL, zipPath, want) }); err != nil {
 		return err
 	}
 	newExe := filepath.Join(filepath.Dir(u.exe), "."+filepath.Base(u.exe)+".new")
@@ -369,11 +392,42 @@ func (u *Updater) install(ctx context.Context) error {
 	if err := verifyBinary(ctx, newExe, latest); err != nil {
 		return err
 	}
+	if u.opt.Drain != nil {
+		dctx, cancel := context.WithTimeout(ctx, drainTimeout)
+		u.opt.Drain(dctx)
+		cancel()
+	}
 	if err := swap(u.exe, newExe); err != nil {
 		return fmt.Errorf("replace program: %w", err)
 	}
 	u.log.Info("update installed", "from", u.opt.Version, "to", latest, "next", "restart")
 	return nil
+}
+
+// transient marks a failure worth another attempt (network trouble, a server hiccup).
+type transient struct{ err error }
+
+func (t transient) Error() string { return t.err.Error() }
+func (t transient) Unwrap() error { return t.err }
+
+// retry runs fn up to three times, pausing a little longer after each transient failure.
+func retry(ctx context.Context, fn func() error) error {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = fn(); err == nil {
+			return nil
+		}
+		var t transient
+		if !errors.As(err, &t) || ctx.Err() != nil {
+			return err
+		}
+		select {
+		case <-time.After(time.Duration(attempt+1) * 2 * time.Second):
+		case <-ctx.Done():
+			return err
+		}
+	}
+	return err
 }
 
 func (u *Updater) fetchChecksum(ctx context.Context, rawURL, name string) (string, error) {
@@ -384,11 +438,15 @@ func (u *Updater) fetchChecksum(ctx context.Context, rawURL, name string) (strin
 	req.Header.Set("User-Agent", "DCCLite/"+u.opt.Version)
 	resp, err := u.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("download checksums: %w", err)
+		return "", transient{fmt.Errorf("download checksums: %w", err)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download checksums: %s", resp.Status)
+		e := fmt.Errorf("download checksums: %s", resp.Status)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			return "", transient{e}
+		}
+		return "", e
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
@@ -420,23 +478,27 @@ func (u *Updater) download(ctx context.Context, rawURL, dest, wantSum string) er
 	req.Header.Set("User-Agent", "DCCLite/"+u.opt.Version)
 	resp, err := u.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("download update: %w", err)
+		return transient{fmt.Errorf("download update: %w", err)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download update: %s", resp.Status)
+		e := fmt.Errorf("download update: %s", resp.Status)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			return transient{e}
+		}
+		return e
 	}
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxPackage+1))
+	n, err := io.CopyBuffer(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxPackage+1), make([]byte, 256<<10))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return fmt.Errorf("download update: %w", err)
+		return transient{fmt.Errorf("download update: %w", err)}
 	}
 	if n > maxPackage {
 		return errors.New("update package is unexpectedly large")

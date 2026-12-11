@@ -31,6 +31,14 @@ func rawNum(m json.RawMessage) int64 {
 	return 0
 }
 
+// timerSpanOK accepts a start before the end; a zap timer set without an end time keeps end == begin on the receiver.
+func timerSpanOK(begin, end int64, justPlay bool) bool {
+	if begin <= 0 || end < begin {
+		return false
+	}
+	return end > begin || justPlay
+}
+
 func rawNumOr(m json.RawMessage, fallback int64) int64 {
 	if len(m) == 0 || string(m) == "null" {
 		return fallback
@@ -251,7 +259,7 @@ func (s *Server) deviceTimers(w http.ResponseWriter, r *http.Request) {
 	out := make([]timerEntry, 0, len(raw.Timers))
 	for _, t := range raw.Timers {
 		begin, end := rawNum(t.Begin), rawNum(t.End)
-		if !serviceRefPattern.MatchString(t.Ref) || begin <= 0 || end <= begin {
+		if !serviceRefPattern.MatchString(t.Ref) || !timerSpanOK(begin, end, rawNum(t.JustPlay) == 1) {
 			continue
 		}
 		out = append(out, timerEntry{
@@ -317,7 +325,7 @@ func (s *Server) deviceTimerAdd(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "the timer needs a name")
 			return
 		}
-		if input.Begin <= 0 || input.End <= input.Begin || input.End-input.Begin > maxTimerSpan {
+		if !timerSpanOK(input.Begin, input.End, input.JustPlay) || input.End-input.Begin > maxTimerSpan {
 			writeError(w, http.StatusBadRequest, "the timer needs a start before its end, at most 48 hours long")
 			return
 		}
@@ -367,7 +375,7 @@ func (s *Server) timerKeyAction(w http.ResponseWriter, r *http.Request, endpoint
 		return
 	}
 	ref := strings.TrimSpace(input.Ref)
-	if !serviceRefPattern.MatchString(ref) || input.Begin <= 0 || input.End <= input.Begin {
+	if !serviceRefPattern.MatchString(ref) || input.Begin <= 0 || input.End < input.Begin {
 		writeError(w, http.StatusBadRequest, "not a timer")
 		return
 	}

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -534,12 +535,58 @@ func (s *Server) softcamInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
+	if r.URL.Query().Get("light") == "1" {
+		if base, ok := softcamSnapshotFor(profile.ID); ok {
+			out, _, err := (shellRunner{profile}).run(ctx, 15*time.Second, softcamCommandLine(softcamLightCommand), 64<<10)
+			if err != nil {
+				telnetFailure(w, profile, err)
+				return
+			}
+			fresh := parseSoftcamInfo(out)
+			base.Procs, base.Running = fresh.Procs, fresh.Running
+			if fresh.Link != "" {
+				base.Link = fresh.Link
+			}
+			writeJSON(w, http.StatusOK, base)
+			return
+		}
+	}
 	out, _, err := (shellRunner{profile}).run(ctx, 30*time.Second, softcamCommandLine(softcamInfoCommand), 128<<10)
 	if err != nil {
 		telnetFailure(w, profile, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, parseSoftcamInfo(out))
+	info := parseSoftcamInfo(out)
+	softcamSnapshots.Store(profile.ID, softcamSnapshot{info: info, at: time.Now()})
+	writeJSON(w, http.StatusOK, info)
+}
+
+// The full probe walks init scripts, config folders and log folders over Telnet, which is slow
+// on a small receiver, yet only the running processes (and the active-cam link) change while the
+// page is open. Background polls therefore re-read just those and reuse the last full result.
+const softcamSnapshotTTL = 10 * time.Minute
+
+var softcamLightCommand = `[ -L /etc/init.d/softcam ] && echo "link=$(readlink /etc/init.d/softcam)"
+echo "@@ps"
+` + softcamPS
+
+type softcamSnapshot struct {
+	info softcamInfo
+	at   time.Time
+}
+
+var softcamSnapshots sync.Map
+
+func softcamSnapshotFor(id string) (softcamInfo, bool) {
+	v, ok := softcamSnapshots.Load(id)
+	if !ok {
+		return softcamInfo{}, false
+	}
+	snap := v.(softcamSnapshot)
+	if time.Since(snap.at) > softcamSnapshotTTL {
+		return softcamInfo{}, false
+	}
+	return snap.info, true
 }
 
 type softcamActionRequest struct {

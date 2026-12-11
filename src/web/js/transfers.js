@@ -447,7 +447,10 @@ async function loadTransfers() {
     pumpUploadsIfWaiting();
     const finished = files.transfers.filter((t) => t.state === "completed" && !files.seenDone.has(t.id));
     finished.forEach((t) => files.seenDone.add(t.id));
-    if (finished.length && view.current === "files") refreshBoth();
+    // a long batch finishes files every poll; list the folders at most every 5 s while it runs, and once when it ends
+    if (finished.length) files.refreshDue = true;
+    if (view.current !== "files") files.refreshDue = false;
+    else if (files.refreshDue && (!active || Date.now() - (files.refreshAt || 0) > 5000)) { files.refreshDue = false; files.refreshAt = Date.now(); refreshBoth(); }
     for (const t of files.transfers) {
       if (!(t.staged && t.direction === "download" && t.state === "completed") || files.autoDone.has(t.id)) continue;
       files.autoDone.add(t.id);

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -106,5 +107,17 @@ func TestMergeServicesReplacesByRefAndKeepsOrder(t *testing.T) {
 	}
 	if got := mergeServices(nil, []enigma2.Service{{Ref: "x"}}); len(got) != 1 {
 		t.Errorf("merge into empty base = %+v", got)
+	}
+}
+
+func TestServiceNamesSortCaseInsensitively(t *testing.T) {
+	list := []enigma2.Service{{Name: "b"}, {Name: "A"}, {Name: "a2"}, {Name: "B"}, {Name: "a"}}
+	sort.Stable(byLowerName{list, lowerNames(list)})
+	var got []string
+	for _, svc := range list {
+		got = append(got, svc.Name)
+	}
+	if want := "A a a2 b B"; strings.Join(got, " ") != want {
+		t.Fatalf("got %q, want %q", strings.Join(got, " "), want)
 	}
 }

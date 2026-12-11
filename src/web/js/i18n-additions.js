@@ -651,3 +651,12 @@ DCC_I18N.add("zh", {
   "Deleting {1} item: follow it in the transfer queue": "正在删除 {1} 项：可在传输队列中查看进度",
   "Deleting {1} items: follow it in the transfer queue": "正在删除 {1} 项：可在传输队列中查看进度"
 });
+
+// Channel pane: the Last Scanned switch is an icon button now, so only its tooltips need text.
+DCC_I18N.add("ar", {"Hide the “Last Scanned” list (faster on large receivers)": "إخفاء قائمة «آخر ما تم مسحه» (أسرع على المستقبلات الكبيرة)", "Hide the “Last Scanned” list": "إخفاء قائمة «آخر ما تم مسحه»", "Show the “Last Scanned” list": "إظهار قائمة «آخر ما تم مسحه»"});
+DCC_I18N.add("fr", {"Hide the “Last Scanned” list (faster on large receivers)": "Masquer la liste « Last Scanned » (plus rapide sur les gros récepteurs)", "Hide the “Last Scanned” list": "Masquer la liste « Last Scanned »", "Show the “Last Scanned” list": "Afficher la liste « Last Scanned »"});
+DCC_I18N.add("es", {"Hide the “Last Scanned” list (faster on large receivers)": "Ocultar la lista «Last Scanned» (más rápido en receptores grandes)", "Hide the “Last Scanned” list": "Ocultar la lista «Last Scanned»", "Show the “Last Scanned” list": "Mostrar la lista «Last Scanned»"});
+DCC_I18N.add("de", {"Hide the “Last Scanned” list (faster on large receivers)": "Liste „Last Scanned“ ausblenden (schneller bei großen Receivern)", "Hide the “Last Scanned” list": "Liste „Last Scanned“ ausblenden", "Show the “Last Scanned” list": "Liste „Last Scanned“ anzeigen"});
+DCC_I18N.add("tr", {"Hide the “Last Scanned” list (faster on large receivers)": "“Last Scanned” listesini gizle (büyük alıcılarda daha hızlı)", "Hide the “Last Scanned” list": "“Last Scanned” listesini gizle", "Show the “Last Scanned” list": "“Last Scanned” listesini göster"});
+DCC_I18N.add("ru", {"Hide the “Last Scanned” list (faster on large receivers)": "Скрыть список «Last Scanned» (быстрее на больших ресиверах)", "Hide the “Last Scanned” list": "Скрыть список «Last Scanned»", "Show the “Last Scanned” list": "Показать список «Last Scanned»"});
+DCC_I18N.add("zh", {"Hide the “Last Scanned” list (faster on large receivers)": "隐藏“Last Scanned”列表（大型接收机上更快）", "Hide the “Last Scanned” list": "隐藏“Last Scanned”列表", "Show the “Last Scanned” list": "显示“Last Scanned”列表"});

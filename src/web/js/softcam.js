@@ -286,7 +286,7 @@ async function scLoad({ quiet = false } = {}) {
   }
   if (quiet) sc.polling = true;
   try {
-    const info = await api(profileURL(device.id, "softcam/info"));
+    const info = await api(profileURL(device.id, quiet ? "softcam/info?light=1" : "softcam/info"));
     if (generation === sc.gen) {
       if (!quiet || JSON.stringify(info) !== JSON.stringify(sc.info)) scRender(info);
       return info;

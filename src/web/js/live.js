@@ -735,7 +735,7 @@ if (liveNative) {
   };
   let mouseBusy = false;
   window.setInterval(async () => {
-    if (!live.on || mouseBusy) return;
+    if (!live.on || mouseBusy || document.hidden) return;
     mouseBusy = true;
     try {
       const data = await liveCall("mouse");

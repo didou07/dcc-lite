@@ -144,7 +144,7 @@
     ".view-actions .btn", ".device-actions .btn", ".connbar .btn", "#btnDownload", "#btnUpload", "button[data-cmd]",
     ".bq-tools .btn", "#liveToggle", "#remoteShow", "#channelShow", "#remoteMore", "#bqLoad", "#listsConnect", "#bqReload", "#bqSave", "#guideShow", ".tools-sec .btn", ".ipk-card .btn", "#pkUpdate", "#pkUpgrade", ".pk-item .btn", ".ft-actions .btn", "#faultsAckAll", ".tools-actions .btn",
   ].join(",");
-  const SKIP = "#sigSound, [data-ico]";
+  const SKIP = "#sigSound, [data-sig-sound], [data-ico]";
   function iconify(button) {
     if (button.matches(SKIP) || button.closest("dialog")) return;
     const svg = button.querySelector(":scope > svg");

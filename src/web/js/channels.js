@@ -68,7 +68,10 @@ async function loadChannels(force = false) {
   channelStatus("Loading channels…");
   $("#channelReload").disabled = true;
   try {
-    const data = await api(profileURL(id, `channels?type=${kind}`));
+    const query = new URLSearchParams({ type: kind });
+    if (store.get("channels.hideScanned", false) === true) query.set("hide_scanned", "1");
+    if (force) query.set("refresh", "1");
+    const data = await api(profileURL(id, `channels?${query}`));
     if (token !== ch.loading || id !== ch.profileID || kind !== ch.kind) return;
     ch.cache.set(kind, data.bouquets || []);
     ch.epg.clear();
@@ -280,6 +283,22 @@ $("#channelList").addEventListener("keydown", (event) => {
   next.focus();
 });
 $("#channelReload").addEventListener("click", () => loadChannels(true));
+function paintNoScan() {
+  const on = store.get("channels.hideScanned", false) === true;
+  const button = $("#channelNoScan");
+  button.setAttribute("aria-pressed", String(on));
+  const label = on ? "Show the “Last Scanned” list" : "Hide the “Last Scanned” list (faster on large receivers)";
+  button.title = label;
+  button.setAttribute("aria-label", on ? "Show the “Last Scanned” list" : "Hide the “Last Scanned” list");
+  button.querySelector("use")?.setAttribute("href", on ? "#i-eye" : "#i-eye-off");
+}
+paintNoScan();
+$("#channelNoScan").addEventListener("click", () => {
+  store.set("channels.hideScanned", store.get("channels.hideScanned", false) !== true);
+  paintNoScan();
+  ch.cache.clear();
+  loadChannels(true);
+});
 $("#channelHide").addEventListener("click", () => setChannelsOpen(false));
 $("#channelShow").addEventListener("click", () => setChannelsOpen(true));
 
@@ -315,3 +334,12 @@ nowText.title = "Open the programme guide of this channel";
 const openNowGuide = () => { if (ch.currentRef) openGuide("epg", { ref: ch.currentRef, name: $("#nowChannel").textContent }); };
 nowText.addEventListener("click", openNowGuide);
 nowText.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openNowGuide(); } });
+
+// Phone only (the switch is hidden on wider windows): one panel at a time under the picture.
+function setPhonePane(pane) {
+  $("#view-screen").dataset.pane = pane;
+  for (const button of $$("#phoneSwitch button")) button.setAttribute("aria-checked", String(button.dataset.pane === pane));
+  store.set("screen.phonePane", pane);
+}
+for (const button of $$("#phoneSwitch button")) button.addEventListener("click", () => setPhonePane(button.dataset.pane));
+setPhonePane(store.get("screen.phonePane", "remote") === "channels" ? "channels" : "remote");

@@ -293,7 +293,7 @@ async function loadDeviceInfo(id, quiet = false) {
 window.setInterval(() => {
   if (document.hidden || !deviceInfoState.size || !$("#deviceGrid").offsetParent) return;
   for (const id of deviceInfoState.keys()) loadDeviceInfo(id, true);
-}, 15000);
+}, 30000);
 function infoBar(label, value, suffix = "") {
   const level = value < 35 ? "low" : value < 60 ? "mid" : "ok";
   return h("div", { class: "info-bar" }, h("span", { class: "muted", text: label }),
@@ -581,6 +581,12 @@ function updateToolsNav() {
       type: "button", role: "tab", class: "toolsnav-btn", "aria-selected": String(t.id === tools.current),
       onClick: () => showTool(t.id),
     }, icon(t.icon), t.label)));
+    // On a narrow screen the strip scrolls sideways: bring the open page into view.
+    const open = nav.querySelector('[aria-selected="true"]');
+    if (open && nav.scrollWidth > nav.clientWidth) {
+      const box = nav.getBoundingClientRect(), chip = open.getBoundingClientRect();
+      nav.scrollLeft += (chip.left + chip.width / 2) - (box.left + box.width / 2);
+    }
   }
 }
 function showTool(id) {
